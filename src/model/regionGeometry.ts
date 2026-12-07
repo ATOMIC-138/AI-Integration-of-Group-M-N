@@ -52,6 +52,47 @@ function stackAxis(lanes: RegionNode[]): 'x' | 'y' | undefined {
   if (aligned('y') && !aligned('x')) return 'y';
 }
 
+function orderedLaneStack(doc: StateMachineDocument, parentId: string) {
+  const lanes = parallelLanes(doc, parentId);
+  const cross = stackAxis(lanes);
+  if (!cross) return;
+  const axis = cross === 'x' ? 'y' : 'x';
+  const size = axis === 'x' ? 'width' : 'height';
+  lanes.sort((a, b) => a[axis] - b[axis]);
+  return { lanes, axis, size } as const;
+}
+
+/** Shared divider edges stay fixed when moving a node within its assigned lane. */
+export function laneMovementLimits(doc: StateMachineDocument, laneId: string) {
+  const lane = doc.regions.find((r) => r.id === laneId);
+  if (lane?.role !== 'orthogonal-region' || !lane.parentId) return;
+  const stack = orderedLaneStack(doc, lane.parentId);
+  if (!stack) return;
+  const { lanes, axis, size } = stack;
+  const index = lanes.findIndex((r) => r.id === lane.id);
+  const start = index > 0 ? lane[axis] : -Infinity;
+  const end = index < lanes.length - 1 ? lane[axis] + lane[size] : Infinity;
+  return { axis, size, start, end };
+}
+
+export function fillRemovedLane(doc: StateMachineDocument, removed: RegionNode, previous: StateMachineDocument) {
+  if (removed.role !== 'orthogonal-region' || !removed.parentId) return;
+  const stack = orderedLaneStack(previous, removed.parentId);
+  if (!stack) return;
+  const { lanes, axis, size } = stack;
+  const index = lanes.findIndex((lane) => lane.id === removed.id);
+  if (index < 0) return;
+  // Extend the preceding lane, or the next lane if the first was removed.
+  // The surviving nodes and nested regions keep their world coordinates.
+  const neighborId = (lanes[index - 1] ?? lanes[index + 1])?.id;
+  const neighbor = doc.regions.find((lane) => lane.id === neighborId);
+  if (!neighbor) return;
+  const start = Math.min(neighbor[axis], removed[axis]);
+  const end = Math.max(neighbor[axis] + neighbor[size], removed[axis] + removed[size]);
+  neighbor[axis] = start;
+  neighbor[size] = end - start;
+}
+
 export function laneInsets(doc: StateMachineDocument, lane: RegionNode) {
   if (lane.role !== 'orthogonal-region' || !lane.parentId) return;
   const parent = doc.regions.find((r) => r.id === lane.parentId);

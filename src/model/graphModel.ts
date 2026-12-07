@@ -1,4 +1,11 @@
-import { attachPort, laneInsets, proxySize, refreshDividers } from './regionGeometry';
+import {
+  attachPort,
+  fillRemovedLane,
+  laneInsets,
+  laneMovementLimits,
+  proxySize,
+  refreshDividers,
+} from './regionGeometry';
 import { computeUmlNodeSize } from '../editor/umlGeometry';
 import type {
   LayoutDirection,
@@ -46,10 +53,11 @@ function ensureEnclosingRegions(
       break;
     }
 
-    const reqMinX = childMinX - margin;
-    const reqMinY = childMinY - margin;
-    const reqMaxX = childMaxX + margin;
-    const reqMaxY = childMaxY + margin;
+    const limits = laneMovementLimits(previous, region.id);
+    const reqMinX = Math.max(childMinX - margin, limits?.axis === 'x' ? limits.start : -Infinity);
+    const reqMinY = Math.max(childMinY - margin, limits?.axis === 'y' ? limits.start : -Infinity);
+    const reqMaxX = Math.min(childMaxX + margin, limits?.axis === 'x' ? limits.end : Infinity);
+    const reqMaxY = Math.min(childMaxY + margin, limits?.axis === 'y' ? limits.end : Infinity);
 
     const curMaxX = region.x + region.width;
     const curMaxY = region.y + region.height;
@@ -94,9 +102,18 @@ export function moveNode(doc: StateMachineDocument, nodeId: string, x: number, y
   const next = cloneDocument(doc);
   const target = next.nodes.find((n) => n.id === nodeId);
   if (target) {
+    const origin = { x: target.x, y: target.y };
     target.x = x;
     target.y = y;
-    if (!attachPort(next, target)) ensureEnclosingRegions(next, doc, target.regionId, target);
+    if (!attachPort(next, target)) {
+      const limits = target.regionId ? laneMovementLimits(doc, target.regionId) : undefined;
+      if (limits) {
+        const { axis, size, start, end } = limits;
+        const latest = end - target[size];
+        target[axis] = latest < start ? origin[axis] : Math.max(start, Math.min(latest, target[axis]));
+      }
+      ensureEnclosingRegions(next, doc, target.regionId, target);
+    }
     return next;
   }
 
@@ -309,11 +326,14 @@ export function removeElement(doc: StateMachineDocument, id: string, kind?: 'nod
   for (const parent of removed)
     for (const child of next.regions) if (child.parentId === parent) removed.add(child.id);
   for (const n of next.nodes) if (n.regionId && removed.has(n.regionId)) removed.add(n.id);
-  const parentId = next.regions.find((r) => r.id === id)?.parentId;
+  const removedRegion = next.regions.find((r) => r.id === id);
   next.nodes = next.nodes.filter((n) => !removed.has(n.id));
   next.regions = next.regions.filter((r) => !removed.has(r.id));
   next.edges = next.edges.filter((e) => !removed.has(e.source) && !removed.has(e.target));
-  const parent = next.regions.find((r) => r.id === parentId);
-  if (parent) refreshDividers(next, parent, doc);
+  if (removedRegion) {
+    fillRemovedLane(next, removedRegion, doc);
+    const parent = next.regions.find((r) => r.id === removedRegion.parentId);
+    if (parent) refreshDividers(next, parent, doc);
+  }
   return next;
 }

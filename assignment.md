@@ -42,7 +42,10 @@
 ## WP1 整合說明
 
 - M01 負責讀取、儲存、編輯資料與 UML 提示。介面可透過 `src/editor/backend.ts` 呼叫 `validateUmlDocument(doc)`，用回傳的 `elementId` 選取圖形。提示不會阻止編輯或存檔。
-- `removeElement(doc, id, kind)` 的種類為 `node`、`region` 或 `edge`。刪除區域會一併移除內部元素和相關連線。刪除折點仍使用 `updateEdgeWaypoints`。請 WP3 在畫面接上診斷與元素刪除。
-- `projectVisibleGraph` 已提供 UML 欄位。舊區域在畫面上預設為複合狀態。收合時隱藏原路徑的標籤偏移，展開後還原。
+- `removeElement(doc, id, kind)` 的種類為 `node`、`region` 或 `edge`。刪除區域會一併移除內部元素和相關連線。刪除折點仍使用 `updateEdgeWaypoints`。M03 的 `C-M03-d8bc03f897` 已在畫面接上診斷與元素刪除。
+- `projectVisibleGraph` 已提供 UML 欄位。依分工計畫，舊區域預設顯示為實線的複合狀態。WP3 已移除舊的一般區域選項。收合時隱藏原路徑的標籤偏移，展開後還原。
 - 範例取自 Group N 的 [7f0b3ca](https://github.com/yyyunx/pretty-state-machine-diagrams/tree/7f0b3ca) 中的 `examples` 和 `src/model/generated`。偽狀態範例另補分流與匯流。診斷規則參照同版本的 `src/model/uml.py`，範圍限於資料格式能表達的規則。
-- 匯入尺寸沿用 M02 提案 `C-M02-f9f63aad23` 的 `umlGeometry.ts`。完整 UML 排版與畫面需搭配 WP2、WP3。存檔一律輸出 1.1，讀取仍支援 1.0。
+- 匯入尺寸沿用 M02 提案 `C-M02-864d06f2a4` 的 `umlGeometry.ts`，由 groupctl 整合。完整 UML 排版與畫面需搭配 WP2、WP3。存檔一律輸出 1.1，讀取仍支援 1.0。
+
+- SMD 原始連線歸屬提示只在兩端仍有原始共同區域時適用。編輯造成歸屬改變後，會依目前圖形檢查其他 UML 規則。未保留原始階層的舊存檔不判斷原始歸屬。
+- 刪除並行區域後，由相鄰區域補上空間。拖曳節點時，不能穿過相鄰並行區域的共同分隔線，節點原有的歸屬維持不變。

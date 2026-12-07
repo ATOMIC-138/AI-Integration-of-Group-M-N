@@ -1,3 +1,4 @@
+import { commonRegion, endpointRegionChain } from './regionHierarchy';
 import type { StateMachineDocument, TransitionEdge, UmlDiagnostic } from '../types/graph';
 
 // Mirrors the rules represented by Group N's src/model/uml.py. A diagnostic
@@ -14,15 +15,7 @@ export function validateUmlDocument(doc: StateMachineDocument): UmlDiagnostic[] 
   }
   const nodes = new Map(doc.nodes.map((n) => [n.id, n]));
   const regions = new Map(doc.regions.map((r) => [r.id, r]));
-  function chain(id: string) {
-    const path: string[] = [];
-    let parent = nodes.get(id)?.regionId ?? regions.get(id)?.parentId;
-    while (parent && !path.includes(parent)) {
-      path.unshift(parent);
-      parent = regions.get(parent)?.parentId;
-    }
-    return path;
-  }
+  const chain = endpointRegionChain(doc);
   const orthogonal = (id: string) => regions.get(id)?.role === 'orthogonal-region';
   function separateBranches(a: string, b: string) {
     const left = chain(a),
@@ -35,6 +28,7 @@ export function validateUmlDocument(doc: StateMachineDocument): UmlDiagnostic[] 
   const history = (k?: string) => k === 'shallowHistory' || k === 'deepHistory';
   const top = (id: string) => chain(id).every(orthogonal);
   const owners = doc.metadata?.smdOwners;
+  const originalCommonOwners = doc.metadata?.smdOriginalCommonOwners;
   for (const e of doc.edges) {
     if (!outgoing.has(e.source)) outgoing.set(e.source, []);
     if (!incoming.has(e.target)) incoming.set(e.target, []);
@@ -60,10 +54,16 @@ export function validateUmlDocument(doc: StateMachineDocument): UmlDiagnostic[] 
       report(e.id, 'join-source', '匯流必須來自狀態。');
     const a = chain(e.source),
       b = chain(e.target);
-    const common = a.filter((v, i) => b[i] === v).at(-1) ?? null;
+    const common = commonRegion(a, b);
     if (a[0] !== b[0] && (orthogonal(a[0]) || orthogonal(b[0])))
       report(e.id, 'cross-root-region', '請確認跨頂層區域的連線歸屬。', 'warning');
     else if (
+      // Older saved files did not retain the import-time hierarchy. For
+      // those files there is no way to distinguish stale source metadata.
+      originalCommonOwners &&
+      typeof originalCommonOwners === 'object' &&
+      Object.hasOwn(originalCommonOwners, e.id) &&
+      (originalCommonOwners as Record<string, unknown>)[e.id] === common &&
       owners &&
       typeof owners === 'object' &&
       Object.hasOwn(owners, e.id) &&
