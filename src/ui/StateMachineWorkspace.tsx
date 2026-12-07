@@ -111,14 +111,6 @@ export function StateMachineWorkspace() {
     }
   };
 
-  const select = (id: string) => {
-    if (!doc) return;
-    editor.setMode('select');
-    if (doc.nodes.some((node) => node.id === id)) editor.setSelection({ type: 'node', id });
-    else if (doc.edges.some((edge) => edge.id === id)) editor.setSelection({ type: 'edge', id, waypoint: null });
-    else if (doc.regions.some((region) => region.id === id)) editor.setSelection({ type: 'region', id });
-  };
-
   const elementName = ELEMENT_OPTIONS.find((option) => option.value === editor.element)?.label;
   const modeHint =
     editor.mode === 'add-state'
@@ -179,7 +171,7 @@ export function StateMachineWorkspace() {
             onToggleCollapse={editor.toggleCollapse}
             onDelete={editor.remove}
           />
-          <DiagnosticsPanel doc={doc} onSelect={select} />
+          <DiagnosticsPanel doc={doc} onSelect={editor.reveal} />
           <MetricsPanel current={metrics} comparison={comparison} />
         </div>
       </main>

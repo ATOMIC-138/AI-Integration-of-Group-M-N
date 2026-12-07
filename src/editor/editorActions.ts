@@ -10,7 +10,12 @@ import type {
 } from '../types/graph';
 import { backend } from './backend';
 import { bentMidpoint, boxCenter, boxContains, selfLoopWaypoints, type Box } from './geometry';
-import { computeCompositeHeaderHeight, computeLabelSize, computeUmlNodeSize } from './umlGeometry';
+import {
+  computeCompositeHeaderHeight,
+  computeLabelSize,
+  computeRegionLabelBox,
+  computeUmlNodeSize,
+} from './umlGeometry';
 
 const NEW_NODE_SIZE = { width: 120, height: 50 };
 const NEW_COMPOSITE_SIZE = { width: 260, height: 170 };
@@ -20,6 +25,7 @@ const ORTHOGONAL_PADDING = 12;
 /** Narrow or flat boxes can be imported; edits must not turn them inside out. */
 const MIN_ORTHOGONAL_WIDTH = 120;
 const MIN_REGION_HEIGHT = 40;
+const FIT_MARGIN = 4;
 const REGION_MARGIN = 24;
 /** How close to a border a click must be to put an entry/exit point on it. */
 const PORT_REACH = 24;
@@ -252,21 +258,60 @@ export function createVertex(
   return { id, doc: settle(backend.moveNode(added, id, x, y), doc) };
 }
 
+/** The part of a parallel region left free by the names written on its edges. */
+function laneInterior(doc: StateMachineDocument, lane: RegionNode): Box {
+  let [left, top, right, bottom] = [lane.x, lane.y, lane.x + lane.width, lane.y + lane.height];
+  const on = (a: number, b: number) => Math.abs(a - b) < 1;
+  for (const part of doc.regions) {
+    if (part.parentId !== lane.parentId || part.role !== 'orthogonal-region') continue;
+    const name = computeRegionLabelBox(part);
+    if (!name) continue;
+    const middle = boxCenter(name);
+    if (on(middle.y, lane.y)) top = Math.max(top, name.y + name.height);
+    else if (on(middle.y, lane.y + lane.height)) bottom = Math.min(bottom, name.y);
+    else if (on(middle.x, lane.x)) left = Math.max(left, name.x + name.width);
+    else if (on(middle.x, lane.x + lane.width)) right = Math.min(right, name.x);
+  }
+  // A state's own name sits on its top border, so leave room for the upper half of it.
+  const head = computeLabelSize('A', 12).height / 2;
+  return { x: left, y: top + head, width: right - left, height: bottom - top - head };
+}
+
+/** `box`, shrunk and shifted as needed to lie within `frame`. */
+function fitInside(box: Box, frame: Box): Box {
+  const width = Math.max(MIN_REGION_HEIGHT, Math.min(box.width, frame.width - FIT_MARGIN * 2));
+  const height = Math.max(MIN_REGION_HEIGHT, Math.min(box.height, frame.height - FIT_MARGIN * 2));
+  const within = (at: number, start: number, end: number) => Math.max(start, Math.min(at, end));
+  return {
+    x: within(box.x, frame.x + FIT_MARGIN, frame.x + frame.width - FIT_MARGIN - width),
+    y: within(box.y, frame.y + FIT_MARGIN, frame.y + frame.height - FIT_MARGIN - height),
+    width,
+    height,
+  };
+}
+
 /** A new, empty composite state, nested in whatever region it was dropped into. */
 export function createComposite(doc: StateMachineDocument, center: Point): Created {
   const n = unusedNumber(doc, 'user-composite-');
   const id = `user-composite-${n}`;
-  const region: RegionNode = {
-    id,
-    label: `Composite ${n}`,
-    parentId: regionAt(doc, center),
+  const parentId = regionAt(doc, center);
+  const lane = doc.regions.find((item) => item.id === parentId && item.role === 'orthogonal-region');
+  const box = {
     x: center.x - NEW_COMPOSITE_SIZE.width / 2,
     y: center.y - NEW_COMPOSITE_SIZE.height / 2,
     ...NEW_COMPOSITE_SIZE,
+  };
+  const region: RegionNode = {
+    id,
+    label: `Composite ${n}`,
+    parentId,
+    // A parallel region cannot grow without running over its neighbour, so the new state fits itself in.
+    ...(lane ? fitInside(box, laneInterior(doc, lane)) : box),
     collapsed: false,
     role: 'composite',
   };
-  return { id, doc: settle({ ...doc, regions: growAncestors([...doc.regions, region], id) }, doc) };
+  const regions = [...doc.regions, region];
+  return { id, doc: settle({ ...doc, regions: lane ? regions : growAncestors(regions, id) }, doc) };
 }
 
 /**
@@ -528,28 +573,28 @@ export function countContents(doc: StateMachineDocument, regionId: string): numb
   return inside.size - 1 + doc.nodes.filter((node) => node.regionId && inside.has(node.regionId)).length;
 }
 
-/** Stretch the parallel region next to a removed one over the band it leaves behind. */
-function closeGap(doc: StateMachineDocument, gone: RegionNode): StateMachineDocument {
-  const siblings = doc.regions.filter(
-    (region) => region.parentId === gone.parentId && region.role === 'orthogonal-region',
-  );
-  if (siblings.length === 0) return doc;
-  const stacked = isStacked([gone, ...siblings]);
-  const start = (box: Box) => (stacked ? box.y : box.x);
-  const end = (box: Box) => (stacked ? box.y + box.height : box.x + box.width);
-  const ordered = [...siblings].sort((a, b) => start(a) - start(b));
-  const heir = ordered.filter((region) => start(region) < start(gone)).at(-1) ?? ordered[0];
-  const from = Math.min(start(heir), start(gone));
-  const to = Math.max(end(heir), end(gone));
-  const grown = stacked ? { ...heir, y: from, height: to - from } : { ...heir, x: from, width: to - from };
-  return { ...doc, regions: doc.regions.map((region) => (region.id === heir.id ? grown : region)) };
+/** Remove one element and whatever depends on it; a neighbour takes over a removed parallel region. */
+export function deleteElement(doc: StateMachineDocument, kind: ElementKind, id: string): StateMachineDocument {
+  return refreshSeparators(backend.removeElement(doc, id, kind));
 }
 
-/** Remove one element and whatever depends on it. A parallel region hands its room to a neighbour. */
-export function deleteElement(doc: StateMachineDocument, kind: ElementKind, id: string): StateMachineDocument {
-  const gone = kind === 'region' ? doc.regions.find((region) => region.id === id) : undefined;
-  const next = backend.removeElement(doc, id, kind);
-  return refreshSeparators(gone?.role === 'orthogonal-region' ? closeGap(next, gone) : next);
+// --- showing ----------------------------------------------------------------
+
+/** Expand every collapsed region that hides one of these states or regions. */
+export function expandTo(doc: StateMachineDocument, ids: string[]): { doc: StateMachineDocument; expanded: RegionNode[] } {
+  const byId = new Map(doc.regions.map((region) => [region.id, region]));
+  const hiding = new Set<RegionNode>();
+  for (const id of ids) {
+    let parent = doc.nodes.find((node) => node.id === id)?.regionId ?? byId.get(id)?.parentId;
+    for (let hops = 0; parent && hops < doc.regions.length; hops++) {
+      const region = byId.get(parent);
+      if (region?.collapsed) hiding.add(region);
+      parent = region?.parentId;
+    }
+  }
+  const expanded = [...hiding];
+  const opened = expanded.reduce((next, region) => backend.toggleRegionCollapse(next, region.id, false), doc);
+  return { doc: opened, expanded };
 }
 
 export function insertAt(points: Point[], index: number, point: Point): Point[] {

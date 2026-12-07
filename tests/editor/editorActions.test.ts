@@ -9,6 +9,7 @@ import {
   createVertex,
   deleteElement,
   dragNode,
+  expandTo,
   insertAt,
   removeAt,
   replaceAt,
@@ -17,7 +18,8 @@ import {
   updateRegion,
 } from '../../src/editor/editorActions';
 import { boxCenter, drawEdges } from '../../src/editor/geometry';
-import { computeLabelSize } from '../../src/editor/umlGeometry';
+import { boxesOverlap, computeLabelSize, computeRegionLabelBox } from '../../src/editor/umlGeometry';
+import { showBox } from '../../src/editor/useDiagramInteraction';
 import type { StateMachineDocument } from '../../src/types/graph';
 import { sampleDoc } from './sampleDoc';
 
@@ -167,6 +169,23 @@ describe('composite states and parallel regions', () => {
     expect(composite).toMatchObject({ role: 'composite', parentId: 'work', collapsed: false });
     expect(parent.x).toBeLessThan(composite.x);
     expect(parent.x + parent.width).toBeGreaterThan(composite.x + composite.width);
+  });
+
+  it.each(['LR', 'TB'] as const)('fits a composite into a parallel region, clear of the region names (%s)', (direction) => {
+    const split = addOrthogonalRegion(sampleDoc(), 'work', direction);
+    const lanes = (doc: StateMachineDocument) => doc.regions.filter((region) => region.role === 'orthogonal-region');
+    const lane = lanes(split.doc)[1];
+    const { doc, id } = createComposite(split.doc, { x: lane.x + 10, y: lane.y + 10 });
+    const composite = doc.regions.find((region) => region.id === id)!;
+    expect(composite.parentId).toBe(lane.id);
+    expect(composite.x).toBeGreaterThan(lane.x);
+    expect(composite.y).toBeGreaterThan(lane.y);
+    expect(composite.x + composite.width).toBeLessThan(lane.x + lane.width);
+    expect(composite.y + composite.height).toBeLessThan(lane.y + lane.height);
+    expect(lanes(doc)).toEqual(lanes(split.doc));
+    const name = computeRegionLabelBox(composite)!;
+    for (const other of lanes(doc)) expect(boxesOverlap(name, computeRegionLabelBox(other)!)).toBe(false);
+    for (const other of lanes(doc)) expect(boxesOverlap(composite, computeRegionLabelBox(other)!)).toBe(false);
   });
 
   it('splits the content into a first region and adds a second under a separator', () => {
@@ -322,5 +341,22 @@ describe('transitions to composite states', () => {
     expect(edge(back.doc, back.id).waypoints).toHaveLength(1);
     const drawn = drawEdges(backend.projectVisibleGraph(back.doc)).map((item) => item.edge.id);
     expect(drawn).toEqual(expect.arrayContaining([there.id, back.id]));
+  });
+});
+
+describe('showing the target of a diagnostic', () => {
+  it('expands the collapsed regions around it, and nothing else', () => {
+    const closed = backend.toggleRegionCollapse(sampleDoc(), 'work', true);
+    const { doc, expanded } = expandTo(closed, ['load']);
+    expect(expanded.map((region) => region.id)).toEqual(['work']);
+    expect(doc.regions[0].collapsed).toBe(false);
+    expect(expandTo(closed, ['idle'])).toEqual({ doc: closed, expanded: [] });
+  });
+
+  it('pans, without zooming, only when it is off the canvas', () => {
+    const view = { x: 0, y: 0, scale: 1 };
+    expect(showBox(view, { x: 100, y: 100, width: 20, height: 20 }, 800, 600)).toBe(view);
+    const panned = showBox(view, { x: 2000, y: 100, width: 20, height: 20 }, 800, 600);
+    expect(panned).toEqual({ x: -1610, y: 190, scale: 1 });
   });
 });

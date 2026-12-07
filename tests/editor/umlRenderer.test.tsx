@@ -9,6 +9,7 @@ import { compositeNameBox, drawnBoxes, UmlDiagram } from '../../src/editor/UmlSh
 import { computeNodeLabelBox } from '../../src/editor/umlGeometry';
 import type { PseudostateKind, StateMachineDocument, StateNode } from '../../src/types/graph';
 import { DiagnosticsPanel } from '../../src/ui/DiagnosticsPanel';
+import { diagnosticTarget } from '../../src/ui/diagnosticTarget';
 import { Inspector } from '../../src/ui/Inspector';
 
 const pseudo = (kind: PseudostateKind, x: number, regionId: string | null = null): StateNode => ({
@@ -328,7 +329,28 @@ describe('DiagnosticsPanel', () => {
     doc.edges.push({ id: 'bad', source: 'done', target: 'busy', waypoints: [] });
     const html = panel(doc);
     expect(html).toContain('終點不能有出線。');
-    expect(html).toContain('>done</span>');
+    expect(html).toContain('>節點 done</span>');
+  });
+
+  it('picks the transition a warning is about, even when a state shares its id', () => {
+    const box = { width: 120, height: 50, regionId: null };
+    const doc = backend.loadSavedDocument({
+      schemaVersion: '1.1',
+      layoutApplied: true,
+      nodes: [
+        { id: 'start', umlKind: 'pseudostate', pseudostateKind: 'initial', x: 0, y: 0, ...box },
+        { id: 'duplicate', label: 'Bystander', x: 0, y: 100, ...box },
+        { id: 'next', label: 'Next', x: 200, y: 0, ...box },
+      ],
+      edges: [{ id: 'duplicate', source: 'start', target: 'next', triggers: ['go'], waypoints: [] }],
+      regions: [],
+    });
+    const [issue] = backend.validateUmlDocument(doc);
+    expect(issue.elementId).toBe('duplicate');
+    expect(diagnosticTarget(doc, issue)).toEqual({ type: 'edge', id: 'duplicate', waypoint: null });
+    expect(panel(doc)).toContain('>轉移 duplicate</span>');
+    // A rule about the state itself still means the state.
+    expect(diagnosticTarget(doc, { ...issue, code: 'uml-final-outgoing' })).toEqual({ type: 'node', id: 'duplicate' });
   });
 
   it('says so when there is nothing to report', () => {

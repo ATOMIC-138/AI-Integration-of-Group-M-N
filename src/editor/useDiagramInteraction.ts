@@ -13,13 +13,14 @@ import {
   createVertex,
   deleteElement,
   dragNode,
+  expandTo,
   insertAt,
   removeAt,
   replaceAt,
   type ElementChoice,
   type ElementKind,
 } from './editorActions';
-import { drawEdges, fitViewport, nearestSegmentIndex, screenToWorld, zoomAt, type Viewport } from './geometry';
+import { drawEdges, fitViewport, nearestSegmentIndex, screenToWorld, zoomAt, type Box, type Viewport } from './geometry';
 import { drawnBoxes } from './UmlShapes';
 
 export type Mode = 'select' | 'add-state' | 'add-transition';
@@ -49,6 +50,28 @@ type Drag = { start: Point; view: Viewport; moved: boolean } & (
 
 const DRAG_THRESHOLD = 3;
 const EMPTY_GRAPH: VisibleGraph = { nodes: [], edges: [], regions: [] };
+const SHOW_MARGIN = 24;
+
+/** Pan, without zooming, so that the middle of `box` is on a canvas of this size. */
+export function showBox(view: Viewport, box: Box, width: number, height: number): Viewport {
+  const x = (box.x + box.width / 2) * view.scale + view.x;
+  const y = (box.y + box.height / 2) * view.scale + view.y;
+  const onCanvas = x > SHOW_MARGIN && x < width - SHOW_MARGIN && y > SHOW_MARGIN && y < height - SHOW_MARGIN;
+  return onCanvas ? view : { ...view, x: view.x + width / 2 - x, y: view.y + height / 2 - y };
+}
+
+/** Where on the diagram a selection is drawn. */
+function selectionBox(graph: VisibleGraph, selection: Selection): Box | undefined {
+  if (selection.type !== 'edge') {
+    return [...graph.nodes, ...graph.regions].find((item) => item.id === selection.id);
+  }
+  const points = drawEdges(graph).find((item) => item.edge.id === selection.id)?.points;
+  if (!points) return undefined;
+  const xs = points.map((point) => point.x);
+  const ys = points.map((point) => point.y);
+  const [x, y] = [Math.min(...xs), Math.min(...ys)];
+  return { x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y };
+}
 
 export function useDiagramInteraction(
   doc: StateMachineDocument | null,
@@ -112,6 +135,25 @@ export function useDiagramInteraction(
       // A transition being drawn may have started at what is now gone.
       setMode('select');
       notify('已刪除。');
+    },
+    [doc, setDoc, notify, setMode],
+  );
+
+  /** Select an element and make sure it can be seen: expand what hides it, pan to it. */
+  const reveal = useCallback(
+    (target: Selection) => {
+      if (!doc) return;
+      const edge = target.type === 'edge' ? doc.edges.find((item) => item.id === target.id) : undefined;
+      const { doc: opened, expanded } = expandTo(doc, edge ? [edge.source, edge.target] : [target.id]);
+      if (expanded.length > 0) {
+        setDoc(opened);
+        notify(`已展開「${expanded.map((region) => region.label || region.id).join('」「')}」以顯示目標。`);
+      }
+      setMode('select');
+      setSelection(target);
+      const rect = svgRef.current?.getBoundingClientRect();
+      const box = selectionBox(backend.projectVisibleGraph(opened), target);
+      if (rect && box) setViewport((view) => showBox(view, box, rect.width, rect.height));
     },
     [doc, setDoc, notify, setMode],
   );
@@ -389,6 +431,7 @@ export function useDiagramInteraction(
     toggleCollapse,
     runMenuAction,
     remove,
+    reveal,
     handlers,
     fitToView,
     reset,
