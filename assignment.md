@@ -1,34 +1,40 @@
-# State Machine Diagram Layout Editor — Group M Assignment
+# State Machine Diagram Integrated Editor — Groups M&N Combined Task 2
 
-## 專題核心目標
-設計並實作一套 **狀態機圖自動排版與互動式編輯系統（Layout Engine + Interactive Layout Editor）**，聚焦於三大核心問題：
-1. **智慧自動排版（第一優先）**：接收外部狀態機圖結構（Nodes、Edges、Regions、Hierarchy），以 Sugiyama 分層式演算法為核心，處理循環與回頭邊、降低邊交叉數、避免節點重疊、支援巢狀區域遞迴排版，並提供量化數據驗證改善幅度。
-2. **互動式圖形編輯與階層區域**：區分 `Underlying Graph` 與 `Visible Graph`。支援節點拖曳（不觸發全圖重排）、箭頭控制點與轉折點調整（不改變語意起訖）、新增節點與連線，以及階層區域右鍵 **Collapse / Expand**（收合為圓形節點且**完全不移動外部節點**；展開時完整還原內部座標與手動轉折點）。
-3. **儲存及還原（Save / Load）**：以 JSON 完整保存結構、座標、尺寸、手動 waypoints、區域階層與收合狀態、使用者新增元素；**重新載入時直接還原，不可自動重新排版**（另提供手動 Auto Layout / Reset Layout 按鈕）。
+## 專題背景與目標
+本專案為 **Groups M&N Combined Task 2**（Group ID: `GROUP-MN`）之整合式狀態機編輯器，以既有的兩組 Task 1 成果為起點進行整合（禁止重寫、禁止雙模式切換、禁止並排兩個 App）：
+- **單一基底（Dynamic Base）**：Group M `AI-Dynamic-State-Machine-Diagrams---GROUP-M`（`https://github.com/ATOMIC-138/AI-Dynamic-State-Machine-Diagrams---GROUP-M.git`）之圖形資料模型、降跨線自動排版、自由互動編輯、階層收合展開與存檔原樣還原引擎。
+- **視覺與幾何規格整合（Pretty UML）**：Group N `pretty-state-machine-diagrams`（`https://github.com/yyyunx/pretty-state-machine-diagrams`）之專業 UML 2.5 繪圖與幾何規格，以**純 TypeScript 原生移植**整合進單一編輯器（不導入 Python/Pyodide）。
 
-## 系統邊界（不需負責）
-- 不負責 Process Algebra Parser、執行語意、ITG 語意產生。
-- 不負責精美 UML 狀態特殊圖示、狀態名稱美術排版或箭頭條件標籤美術。
+### 階段一（Stage 1 — 狀態機整合）核心目標
+1. **保留 Dynamic 基底全部既有能力**：
+   - `UnderlyingGraph` / `VisibleGraph` 分離、Sugiyama 降跨線自動排版與回饋通道、節點與邊／折點拖曳、新增狀態與轉移、階層 Region 右鍵收合為圓形代理節點並原樣展開、Save/Load JSON（`layoutApplied: true` 時嚴禁自動重排）。
+2. **原生整合 Pretty UML 2.5 專業繪圖與編輯能力**：
+   - 支援 `state`、`submachine`、`final`、10 種偽狀態（`initial`、`choice`、`junction`、`fork`、`join`、`shallowHistory`、`deepHistory`、`entryPoint`、`exitPoint`、`terminate`）、`behaviors`（`entry`/`do`/`exit`/`defer`/`invariant`）、`internalTransitions` 與複合狀態連入／連出邊。
+   - 支援正交並行區域（`orthogonal-region`）無縫堆疊與虛線分隔（`separatorSegments`，具名時中央留白）、Composite 跨框白底標題／Behaviors Header、UML 開放 V 形箭頭與 `triggers [guard] / effect` 白底轉移標籤。
+   - 支援匯入 Group M JSON 與 Group N `*.smd.json`（`0.1.0-draft`），存檔統一 `schemaVersion: '1.1'`（相容 `'1.0'`），支援 Export SVG，並提供 UML 2.5.1 非阻斷診斷與工具列／Inspector 屬性編輯。
+3. **預留 Stage 2 外殼**：
+   - 將狀態機編輯器主體抽離為 `<StateMachineWorkspace />`，保留輕量 `App.tsx` 外殼以利 Stage 2 整合 Activity（Groups J&K）與 Sequence（Groups Q&T）形成三圖合一應用。
 
-## 三人協作分工（33% / 33% / 33%，選手與裁判分離）
-| 成員 | 身分 | 專屬目錄 / 檔案 | 核心職責 | Topic |
+### 階段二（Stage 2 — 三圖合一系統）協作預備
+- 後續與 Activity Diagram（Groups J&K）及 Sequence Diagram（Groups Q&T）團隊協作時，以本狀態機應用為整合宿主基底，共用統一外殼與開啟／儲存／檢視操作介面，並逐步接入三組各自的 `groupctl` 協作。
+
+---
+
+## 三人工作包分工與檔案邊界（零重疊）
+
+成員 ID 規範：Group M 成員採 `M01`–`M03`（Group N 加入可依序使用 `N01`–`N03`，Stage 2 擴充 `J`/`K`/`Q`/`T`）。
+
+| 工作包 | 認領成員 / Topic | 架構分層與核心職責 | 專屬修改／新增檔案 | 負責測試檔 |
 | :--- | :--- | :--- | :--- | :--- |
-| **P01 Arthur** | Member A | `src/types/`, `src/model/`, `src/metrics/`, `fixtures/`, `tests/model/`, `tests/metrics/`, `scripts/`, `.group/` | Graph Model、Underlying/Visible 投影、JSON Save/Load、客觀評估指標 (`metrics.ts`)、高難度測試圖集 (`fixtures/`)、`groupctl` 初始化與 `INT` 整合驗收 | `model-metrics` |
-| **P02 Bin** | Member B | `src/layout/`, `tests/layout/` | Sugiyama 分層引擎、循環與回頭邊處理、Crossing Reduction + 局部最佳化、座標分配、Edge Routing、巢狀 Region 遞迴排版 | `layout-engine` |
-| **P03 Itaer** | Member C | `src/editor/`, `src/ui/`, `src/App.tsx`, `tests/editor/` | 互動式 SVG 畫布、節點與轉折點拖曳、新增節點與連線、右鍵 Collapse/Expand、工具列與 Metrics 數據對比面板 | `interactive-editor` |
+| **WP1** | 待指派 (`M01` / `model-smd`) | 資料與語意層：核心 Model / Projection / Serialization / Metrics、`*.smd.json` 轉接器、UML 2.5.1 非阻斷診斷、8 組整合範例 | `src/types/graph.ts`、`src/editor/backend.ts`、`src/model/*`、`src/metrics/metrics.ts`、`src/editor/presets.ts`、`fixtures/*` | `tests/graphModel.test.ts`、`tests/visibleProjection.test.ts`、`tests/serialization.test.ts`、`tests/smdAdapter.test.ts`、`tests/umlValidation.test.ts` |
+| **WP2** | **`M02`** (`wp2-geometry-layout`) | **幾何與演算法層**：純 TS UML 輪廓幾何／尺寸／文字格式化與標籤避讓、畫布邊線繪製與 `0.02` 縮放底線、UML 感知階層排版／正交堆疊／Fork-Join 分流／邊界點貼附 | `src/editor/umlGeometry.ts`、`src/editor/geometry.ts`、`src/layout/edgeRouting.ts`、`src/layout/hierarchicalLayout.ts`、`src/layout/index.ts` | `tests/editor/umlGeometry.test.ts`、`tests/editor/geometry.test.ts`、`tests/layout/umlLayout.test.ts` |
+| **WP3** | 待指派 (`M03` / `ui-uml-editor`) | 視覺與互動前端層：7 層 UML SVG 渲染元件、視覺主題、Export SVG、工具列與 Inspector 編輯面板、`<StateMachineWorkspace />` 與 Stage 2 外殼 | `src/editor/UmlShapes.tsx`、`src/editor/DiagramCanvas.tsx`、`src/editor/exportSvg.ts`、`src/index.css`、`src/editor/editorActions.ts`、`src/editor/useDiagramInteraction.ts`、`src/ui/*`、`src/App.tsx` | `tests/umlRenderer.test.ts`、`tests/editorActions.test.ts`、`tests/session.test.ts` |
 
-## 最終驗收清單（14 項）
-1. 能接收其他組別提供的節點、連線及階層區域資料。
-2. 第一次開啟時能自動產生合理的初始排版。
-3. 能透過演算法有效降低邊交叉，並有測試數據支持。
-4. 能處理循環、分支及多重連線。
-5. 節點可以自由拖曳，位置不會無故被其他操作改變。
-6. 箭頭可以手動調整路徑及轉折點。
-7. 可以新增節點及連線。
-8. 區域以虛線框顯示。
-9. 可以將區域收合成一般大小的圓形節點。
-10. 收合時外部節點位置不變，連線自動調整。
-11. 重新展開時能恢復原本的內部排版。
-12. 支援巢狀階層區域。
-13. 可以儲存整張圖的結構與排版資料。
-14. 重新開啟時完整還原，不會自動重新排版。
+---
+
+## Stage 1 驗收清單
+1. 完整保留既有 Group M 動態編輯、降跨線自動排版、階層 Region 收合展開與存檔原樣還原（現有 84 項基準測試 100% 通過）。
+2. 完整支援 Group N 10 種偽狀態、`final`、`submachine`、`behaviors`、`internalTransitions` 與正交並行區域的專業 UML 2.5 渲染與雙向（LR / TB）自動排版。
+3. 互動拖曳任意 UML 節點／邊界點／折點即時貼合輪廓，且支援新增全部 UML 元件與編輯屬性、Triggers/Guard/Effect 與 Behaviors。
+4. 支援匯入 Group M JSON 與 Group N `*.smd.json` 檔案、儲存 JSON（`1.1` / `1.0`）並重載原樣還原，以及匯出專業 SVG。
+5. 全量自動化檢核 `py scripts/run_checks.py`（`tsc --noEmit` + `vitest run` + `vite build`）全部通過。
