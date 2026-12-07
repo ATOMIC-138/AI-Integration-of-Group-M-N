@@ -11,7 +11,7 @@
  */
 import type { VisibleEdge, VisibleGraph, VisibleNode, VisibleRegion } from '../types/graph';
 import type { CanvasHandlers } from './DiagramCanvas';
-import { boxCenter, polylinePath, type Box, type DrawnEdge } from './geometry';
+import { boxCenter, contentBoxes, polylinePath, type Box, type DrawnEdge } from './geometry';
 import {
   barBounds,
   computeNodeLabelBox,
@@ -31,7 +31,7 @@ export const UML_THEME = {
   separator: '#68727d',
   divider: '#9aa2aa',
   surface: '#ffffff',
-  /** Hierarchy regions without a UML role keep Group M's dashed look. */
+  /** Collapsed states, and the transitions redirected to them, keep Group M's indigo. */
   region: '#6366f1',
   regionText: '#4338ca',
   proxyFill: '#eef2ff',
@@ -150,12 +150,20 @@ function Containers({ graph, interaction }: UmlDiagramProps) {
     return (
       <g
         key={region.id}
-        className={classes('region', region.role ?? 'plain', interaction?.selectedRegionId === region.id && 'selected')}
+        className={classes(
+          'region',
+          region.role ?? 'composite',
+          interaction?.selectedRegionId === region.id && 'selected',
+          interaction?.pendingSource === region.id && 'pending',
+        )}
         data-region-id={region.id}
         onContextMenu={interaction && ((event) => interaction.handlers.onRegionContextMenu(event, region.id))}
         onPointerDown={interaction && ((event) => interaction.handlers.onRegionPointerDown?.(event, region.id))}
       >
-        {region.role === 'composite' ? (
+        {region.role === 'orthogonal-region' ? (
+          // Only its separators are visible; this keeps it clickable.
+          interaction && <rect className="shape" {...box} fill="none" pointerEvents="all" />
+        ) : (
           <rect
             className="shape surface"
             {...box}
@@ -163,20 +171,6 @@ function Containers({ graph, interaction }: UmlDiagramProps) {
             fill={UML_THEME.surface}
             stroke={UML_THEME.ink}
             strokeWidth={1.5}
-          />
-        ) : region.role === 'orthogonal-region' ? (
-          // Only its separators are visible; this keeps it clickable.
-          interaction && <rect className="shape" {...box} fill="none" pointerEvents="all" />
-        ) : (
-          <rect
-            className="shape"
-            {...box}
-            rx={10}
-            fill={UML_THEME.region}
-            fillOpacity={0.05}
-            stroke={UML_THEME.region}
-            strokeWidth={1.5}
-            strokeDasharray="6 4"
           />
         )}
       </g>
@@ -418,9 +412,18 @@ export function compositeNameBox(region: VisibleRegion, nodes: VisibleNode[]): B
   return { ...centred, x: options.find(inside) ?? options[0] ?? centred.x };
 }
 
+/** Every box something is drawn in, including names that stick out of their shapes. */
+export function drawnBoxes(graph: VisibleGraph): Box[] {
+  const nodeNames = graph.nodes.map((node) => (node.kind === 'state' ? computeNodeLabelBox(node) : null));
+  const regionNames = graph.regions.map((region) =>
+    region.role === 'orthogonal-region' ? computeRegionLabelBox(region) : compositeNameBox(region, graph.nodes),
+  );
+  return [...contentBoxes(graph), ...[...nodeNames, ...regionNames].filter((box): box is Box => box !== null)];
+}
+
 function CompositeHeader({ region, nodes }: { region: VisibleRegion; nodes: VisibleNode[] }) {
-  const labelBox = region.role === 'composite' ? compositeNameBox(region, nodes) : null;
-  const top = region.role === 'composite' ? Math.max(17, (labelBox?.height ?? 0) / 2 + 7) : 26;
+  const labelBox = compositeNameBox(region, nodes);
+  const top = Math.max(17, (labelBox?.height ?? 0) / 2 + 7);
   return (
     <>
       <Compartments
@@ -488,30 +491,15 @@ function NodeLabels({ graph }: UmlDiagramProps) {
 
 // --- 6. region names --------------------------------------------------------
 
+/** Parallel regions are named in the gap of their separator; composites are named above. */
 function RegionNames({ graph }: UmlDiagramProps) {
   return graph.regions.map((region) => {
-    if (region.anonymous || region.role === 'composite') return null;
-    if (region.role === 'orthogonal-region') {
-      // In the gap of the separator, if the region has one.
-      const box = computeRegionLabelBox(region);
-      return box ? (
-        <g key={region.id} data-region-label-id={region.id}>
-          <Plate box={box} text={region.label!} size={11} weight={600} />
-        </g>
-      ) : null;
-    }
-    return (
-      <text
-        key={region.id}
-        x={region.x + 10}
-        y={region.y + 18}
-        fontSize={13}
-        fontWeight={600}
-        fill={UML_THEME.regionText}
-      >
-        {region.label ?? region.id}
-      </text>
-    );
+    const box = region.role === 'orthogonal-region' ? computeRegionLabelBox(region) : null;
+    return box ? (
+      <g key={region.id} data-region-label-id={region.id}>
+        <Plate box={box} text={region.label!} size={11} weight={600} />
+      </g>
+    ) : null;
   });
 }
 

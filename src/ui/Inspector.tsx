@@ -1,6 +1,6 @@
 /** Property editor for the selected vertex, transition or region. Edits apply as you type. */
 import { useState } from 'react';
-import { addOrthogonalRegion, updateEdge, updateNode, updateRegion } from '../editor/editorActions';
+import { addOrthogonalRegion, updateEdge, updateNode, updateRegion, type ElementKind } from '../editor/editorActions';
 import type { Selection } from '../editor/useDiagramInteraction';
 import type {
   InternalTransition,
@@ -20,6 +20,8 @@ export interface InspectorProps {
   direction: LayoutDirection;
   onChange: (doc: StateMachineDocument) => void;
   onToggleCollapse: (regionId: string, collapsed: boolean) => void;
+  /** Absent where elements cannot be removed. */
+  onDelete?: (kind: ElementKind, id: string) => void;
 }
 
 function TextField(props: { label: string; value: string | undefined; onChange: (value: string | undefined) => void }) {
@@ -78,6 +80,15 @@ function Hidden(props: { checked: boolean | undefined; onChange: (value: true | 
       不顯示名稱
     </label>
   );
+}
+
+function DeleteButton(props: Pick<InspectorProps, 'onDelete'> & { kind: ElementKind; id: string; label: string }) {
+  const { onDelete, kind, id, label } = props;
+  return onDelete ? (
+    <button type="button" className="danger" onClick={() => onDelete(kind, id)}>
+      {label}
+    </button>
+  ) : null;
 }
 
 const BEHAVIOR_LISTS = [
@@ -168,7 +179,13 @@ function InternalTransitionFields(props: {
   );
 }
 
-function VertexForm({ doc, node, direction, onChange }: InspectorProps & { doc: StateMachineDocument; node: StateNode }) {
+function VertexForm({
+  doc,
+  node,
+  direction,
+  onChange,
+  onDelete,
+}: InspectorProps & { doc: StateMachineDocument; node: StateNode }) {
   const set = (patch: Parameters<typeof updateNode>[2]) => onChange(updateNode(doc, node.id, patch, direction));
   const choice = vertexChoiceOf(node);
   return (
@@ -218,11 +235,17 @@ function VertexForm({ doc, node, direction, onChange }: InspectorProps & { doc: 
           />
         </>
       )}
+      <DeleteButton onDelete={onDelete} kind="node" id={node.id} label="刪除此狀態" />
     </>
   );
 }
 
-function TransitionForm({ doc, edge, onChange }: InspectorProps & { doc: StateMachineDocument; edge: TransitionEdge }) {
+function TransitionForm({
+  doc,
+  edge,
+  onChange,
+  onDelete,
+}: InspectorProps & { doc: StateMachineDocument; edge: TransitionEdge }) {
   const set = (patch: Parameters<typeof updateEdge>[2]) => onChange(updateEdge(doc, edge.id, patch));
   return (
     <>
@@ -246,6 +269,7 @@ function TransitionForm({ doc, edge, onChange }: InspectorProps & { doc: StateMa
           <p className="hint">匯入時的原文，優先顯示；修改 Triggers、Guard 或 Effect 會取代它。</p>
         </>
       )}
+      <DeleteButton onDelete={onDelete} kind="edge" id={edge.id} label="刪除此轉移" />
     </>
   );
 }
@@ -256,6 +280,7 @@ function RegionForm({
   direction,
   onChange,
   onToggleCollapse,
+  onDelete,
 }: InspectorProps & { doc: StateMachineDocument; region: RegionNode }) {
   const set = (patch: Parameters<typeof updateRegion>[2]) => onChange(updateRegion(doc, region.id, patch));
   const orthogonal = region.role === 'orthogonal-region';
@@ -266,13 +291,11 @@ function RegionForm({
       <h2>區域屬性</h2>
       <label className="field">
         <span>類型</span>
-        <select
-          value={region.role ?? ''}
-          onChange={(event) => set({ role: (event.target.value || undefined) as RegionRole | undefined })}
-        >
-          {(!split || !region.role) && <option value="">一般區域</option>}
+        {/* A region without a role is drawn, and listed, as a composite state. */}
+        <select value={region.role ?? 'composite'} onChange={(event) => set({ role: event.target.value as RegionRole })}>
           <option value="composite">複合狀態</option>
-          {region.parentId !== null && !split && <option value="orthogonal-region">正交區域</option>}
+          {/* An imported machine can have parallel regions at the top level, with no parent. */}
+          {(orthogonal || (region.parentId !== null && !split)) && <option value="orthogonal-region">正交區域</option>}
         </select>
       </label>
       <TextField label="名稱" value={region.label} onChange={(label) => set({ label })} />
@@ -297,6 +320,7 @@ function RegionForm({
           />
         </>
       )}
+      <DeleteButton onDelete={onDelete} kind="region" id={region.id} label="刪除此區域" />
     </>
   );
 }

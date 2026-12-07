@@ -2,11 +2,13 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import type { CanvasHandlers } from '../../src/editor/DiagramCanvas';
-import { projectWithUml } from '../../src/editor/editorActions';
+import { backend } from '../../src/editor/backend';
 import { diagramBounds, exportSvg } from '../../src/editor/exportSvg';
 import { drawEdges } from '../../src/editor/geometry';
-import { compositeNameBox, UmlDiagram } from '../../src/editor/UmlShapes';
+import { compositeNameBox, drawnBoxes, UmlDiagram } from '../../src/editor/UmlShapes';
+import { computeNodeLabelBox } from '../../src/editor/umlGeometry';
 import type { PseudostateKind, StateMachineDocument, StateNode } from '../../src/types/graph';
+import { DiagnosticsPanel } from '../../src/ui/DiagnosticsPanel';
 import { Inspector } from '../../src/ui/Inspector';
 
 const pseudo = (kind: PseudostateKind, x: number, regionId: string | null = null): StateNode => ({
@@ -109,7 +111,7 @@ function umlDoc(): StateMachineDocument {
 }
 
 const draw = (doc: StateMachineDocument) => {
-  const graph = projectWithUml(doc);
+  const graph = backend.projectVisibleGraph(doc);
   return renderToStaticMarkup(
     <svg>
       <UmlDiagram graph={graph} edges={drawEdges(graph)} />
@@ -152,7 +154,7 @@ describe('UML layers', () => {
   });
 
   it('names trigger, guard and effect in the hover text of a transition', () => {
-    const graph = projectWithUml(umlDoc());
+    const graph = backend.projectVisibleGraph(umlDoc());
     const interaction = { handlers: {} as CanvasHandlers, viewportScale: 1 };
     const editor = renderToStaticMarkup(
       <svg>
@@ -184,7 +186,7 @@ describe('UML layers', () => {
     const doc = umlDoc();
     // On the top border, at the middle of 'op' (x 0..300), where a top-down layout puts it.
     doc.nodes.push({ ...pseudo('entryPoint', 138, 'op'), id: 'in', y: -12 });
-    const graph = projectWithUml(doc);
+    const graph = backend.projectVisibleGraph(doc);
     const composite = graph.regions.find((region) => region.id === 'op')!;
     const centred = compositeNameBox(composite, [])!;
     const moved = compositeNameBox(composite, graph.nodes)!;
@@ -196,8 +198,19 @@ describe('UML layers', () => {
   });
 });
 
+describe('drawnBoxes', () => {
+  it('counts a name that sticks out of its symbol, so fitting the view does not cut it off', () => {
+    const doc = umlDoc();
+    doc.nodes.push({ ...pseudo('choice', 700), id: 'long', label: '檢查設備狀態並選擇下一個處理流程' });
+    const graph = backend.projectVisibleGraph(doc);
+    const name = computeNodeLabelBox(graph.nodes.find((node) => node.id === 'long')!)!;
+    expect(name.x + name.width).toBeGreaterThan(724);
+    expect(Math.max(...drawnBoxes(graph).map((box) => box.x + box.width))).toBe(name.x + name.width);
+  });
+});
+
 describe('exportSvg', () => {
-  const svg = exportSvg(projectWithUml(umlDoc()));
+  const svg = exportSvg(backend.projectVisibleGraph(umlDoc()));
 
   it('is a standalone file with its own arrow heads and no editor-only parts', () => {
     expect(svg).toMatch(/^<\?xml version="1.0" encoding="UTF-8"\?>\n<svg xmlns="http:\/\/www.w3.org\/2000\/svg"/);
@@ -210,7 +223,7 @@ describe('exportSvg', () => {
 
   it('sizes the page around everything, with the labels that stick out', () => {
     const doc = umlDoc();
-    const graph = projectWithUml(doc);
+    const graph = backend.projectVisibleGraph(doc);
     const bounds = diagramBounds(graph);
     // The final state's name is written below its circle.
     expect(bounds.y + bounds.height).toBeGreaterThanOrEqual(424);
@@ -224,7 +237,7 @@ describe('exportSvg', () => {
   it('escapes markup in names and drops characters XML cannot hold', () => {
     const doc = umlDoc();
     doc.nodes[0].label = 'a<b & "c"\u0001';
-    const file = exportSvg(projectWithUml(doc));
+    const file = exportSvg(backend.projectVisibleGraph(doc));
     expect(file).toContain('a&lt;b &amp; &quot;c&quot;</tspan>');
     expect(file).not.toContain('\u0001');
   });
@@ -271,8 +284,56 @@ describe('Inspector', () => {
     expect(html).not.toContain('>正交區域</option>');
   });
 
+  it('shows an imported top-level parallel region as what it is', () => {
+    const doc = umlDoc();
+    doc.regions[1].parentId = null;
+    const html = renderToStaticMarkup(
+      <Inspector
+        doc={doc}
+        selection={{ type: 'region', id: 'first' }}
+        direction="LR"
+        onChange={() => {}}
+        onToggleCollapse={() => {}}
+      />,
+    );
+    expect(html).toContain('<option value="orthogonal-region" selected="">正交區域</option>');
+  });
+
+  it('offers to delete what is selected', () => {
+    const html = renderToStaticMarkup(
+      <Inspector
+        doc={umlDoc()}
+        selection={{ type: 'node', id: 'busy' }}
+        direction="LR"
+        onChange={() => {}}
+        onToggleCollapse={() => {}}
+        onDelete={() => {}}
+      />,
+    );
+    expect(html).toContain('刪除此狀態');
+    expect(inspect('node', 'busy')).not.toContain('刪除此狀態');
+  });
+
   it('can add a parallel region to a composite, but not to a parallel region', () => {
     expect(inspect('region', 'op')).toContain('新增正交區域');
     expect(inspect('region', 'first')).not.toContain('新增正交區域');
+  });
+});
+
+describe('DiagnosticsPanel', () => {
+  const panel = (doc: StateMachineDocument) => renderToStaticMarkup(<DiagnosticsPanel doc={doc} onSelect={() => {}} />);
+
+  it('reports a broken rule with the element it is about', () => {
+    const doc = umlDoc();
+    doc.edges.push({ id: 'bad', source: 'done', target: 'busy', waypoints: [] });
+    const html = panel(doc);
+    expect(html).toContain('終點不能有出線。');
+    expect(html).toContain('>done</span>');
+  });
+
+  it('says so when there is nothing to report', () => {
+    expect(panel({ schemaVersion: '1.1', layoutApplied: true, nodes: [], edges: [], regions: [] })).toContain(
+      '沒有發現問題',
+    );
   });
 });

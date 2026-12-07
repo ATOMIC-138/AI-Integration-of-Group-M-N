@@ -2,20 +2,21 @@ import { describe, expect, it } from 'vitest';
 import { backend } from '../../src/editor/backend';
 import {
   addOrthogonalRegion,
+  countContents,
   createComposite,
   createState,
   createTransition,
   createVertex,
+  deleteElement,
   dragNode,
   insertAt,
-  projectWithUml,
   removeAt,
   replaceAt,
   updateEdge,
   updateNode,
   updateRegion,
 } from '../../src/editor/editorActions';
-import { boxCenter } from '../../src/editor/geometry';
+import { boxCenter, drawEdges } from '../../src/editor/geometry';
 import { computeLabelSize } from '../../src/editor/umlGeometry';
 import type { StateMachineDocument } from '../../src/types/graph';
 import { sampleDoc } from './sampleDoc';
@@ -263,11 +264,63 @@ describe('editing properties', () => {
   });
 });
 
-describe('projectWithUml', () => {
-  it('shows UML properties on the visible graph', () => {
-    const { doc, id } = createVertex(sampleDoc(), { x: 60, y: 300 }, 'choice');
-    const graph = projectWithUml(updateEdge(doc, 'enter', { triggers: ['go'] }));
-    expect(graph.nodes.find((item) => item.id === id)).toMatchObject({ pseudostateKind: 'choice' });
-    expect(graph.edges.find((item) => item.id === 'enter')?.triggers).toEqual(['go']);
+describe('narrow and flat imported boxes', () => {
+  /** 'work' alone, squeezed to the given size. */
+  const squeezed = (size: { width?: number; height?: number; behaviors?: { entry: string[] } }) => {
+    const doc = { ...sampleDoc(), nodes: [], edges: [] };
+    doc.regions = [{ ...doc.regions[0], ...size }];
+    return doc;
+  };
+
+  it.each(['LR', 'TB'] as const)('splits a 20px wide composite into usable regions in %s', (direction) => {
+    const split = addOrthogonalRegion(squeezed({ width: 20 }), 'work', direction).doc;
+    for (const region of split.regions) {
+      expect(region.width).toBeGreaterThan(0);
+      expect(region.height).toBeGreaterThan(0);
+    }
+    expect(() => backend.loadSavedDocument(backend.exportDocument(split))).not.toThrow();
+  });
+
+  it('never turns a flat composite inside out when its header is emptied', () => {
+    const flat = squeezed({ height: 30, behaviors: { entry: ['a', 'b'] } });
+    expect(updateRegion(flat, 'work', { behaviors: undefined }).regions[0].height).toBe(30);
+  });
+});
+
+describe('deleteElement', () => {
+  const lanes = (doc: StateMachineDocument) =>
+    doc.regions.filter((region) => region.role === 'orthogonal-region').sort((a, b) => a.y - b.y);
+
+  it('removes a state with its transitions', () => {
+    const doc = deleteElement(sampleDoc(), 'node', 'load');
+    expect(doc.nodes.map((item) => item.id)).toEqual(['idle', 'save']);
+    expect(doc.edges.map((item) => item.id)).toEqual(['leave', 'loop']);
+  });
+
+  it('removes a region with everything inside it', () => {
+    expect(countContents(sampleDoc(), 'work')).toBe(2);
+    const doc = deleteElement(sampleDoc(), 'region', 'work');
+    expect(doc.regions).toEqual([]);
+    expect(doc.nodes.map((item) => item.id)).toEqual(['idle']);
+  });
+
+  it('hands the room of a removed parallel region to its neighbour', () => {
+    const doc = addOrthogonalRegion(addOrthogonalRegion(sampleDoc(), 'work').doc, 'work').doc;
+    const [first, middle, last] = lanes(doc);
+    const [top, bottom] = lanes(deleteElement(doc, 'region', middle.id));
+    expect(top).toMatchObject({ id: first.id, y: first.y, height: first.height + middle.height });
+    expect(bottom.id).toBe(last.id);
+    expect(bottom.separatorSegments?.every(([from]) => from.y === last.y)).toBe(true);
+  });
+});
+
+describe('transitions to composite states', () => {
+  it('connects a state and a composite, bending the way back', () => {
+    const there = createTransition(sampleDoc(), 'idle', 'work');
+    expect(edge(there.doc, there.id)).toMatchObject({ source: 'idle', target: 'work', waypoints: [] });
+    const back = createTransition(there.doc, 'work', 'idle');
+    expect(edge(back.doc, back.id).waypoints).toHaveLength(1);
+    const drawn = drawEdges(backend.projectVisibleGraph(back.doc)).map((item) => item.edge.id);
+    expect(drawn).toEqual(expect.arrayContaining([there.id, back.id]));
   });
 });

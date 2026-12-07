@@ -12,6 +12,7 @@ import {
 } from '../editor/session';
 import { useDiagramInteraction } from '../editor/useDiagramInteraction';
 import type { LayoutComparison, LayoutDirection, LayoutMetrics, StateMachineDocument } from '../types/graph';
+import { DiagnosticsPanel } from './DiagnosticsPanel';
 import { ELEMENT_OPTIONS } from './elementOptions';
 import { Inspector } from './Inspector';
 import { MetricsPanel } from './MetricsPanel';
@@ -110,15 +111,23 @@ export function StateMachineWorkspace() {
     }
   };
 
+  const select = (id: string) => {
+    if (!doc) return;
+    editor.setMode('select');
+    if (doc.nodes.some((node) => node.id === id)) editor.setSelection({ type: 'node', id });
+    else if (doc.edges.some((edge) => edge.id === id)) editor.setSelection({ type: 'edge', id, waypoint: null });
+    else if (doc.regions.some((region) => region.id === id)) editor.setSelection({ type: 'region', id });
+  };
+
   const elementName = ELEMENT_OPTIONS.find((option) => option.value === editor.element)?.label;
   const modeHint =
     editor.mode === 'add-state'
       ? `點畫布放置「${elementName}」（Esc 取消）`
       : editor.mode === 'add-transition'
         ? editor.pendingSource
-          ? '再點目標節點；點同一個節點會建立自環（Esc 取消）'
-          : '先點來源節點（Esc 取消）'
-        : '拖曳節點或空白處、滾輪縮放；點選後在右側改屬性；點連線後可拖轉折點，雙擊新增，右鍵或 Delete 刪除；區域按右鍵收合';
+          ? '再點目標狀態或複合狀態；點同一個會建立自環（Esc 取消）'
+          : '先點來源狀態或複合狀態（Esc 取消）'
+        : '拖曳節點或空白處、滾輪縮放；點選後在右側改屬性，按 Delete 刪除；點連線後可拖轉折點，雙擊新增，右鍵刪除；區域按右鍵收合';
 
   return (
     <div className="workspace">
@@ -168,7 +177,9 @@ export function StateMachineWorkspace() {
             direction={direction}
             onChange={setDoc}
             onToggleCollapse={editor.toggleCollapse}
+            onDelete={editor.remove}
           />
+          <DiagnosticsPanel doc={doc} onSelect={select} />
           <MetricsPanel current={metrics} comparison={comparison} />
         </div>
       </main>

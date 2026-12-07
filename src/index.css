@@ -152,6 +152,7 @@ button:disabled {
 
 .node.selected .shape,
 .node.pending .shape,
+.region.pending .shape,
 .region.selected .shape {
   stroke: #2563eb;
   stroke-width: 3;
@@ -261,6 +262,55 @@ button:disabled {
 .inspector-actions {
   display: flex;
   gap: 0.35rem;
+}
+
+.inspector button.danger {
+  display: block;
+  margin-top: 0.75rem;
+  color: #b91c1c;
+  border-color: #fca5a5;
+}
+
+.diagnostics {
+  padding: 0.5rem 1rem;
+  border-bottom: 1px solid #e5e7eb;
+}
+
+.diagnostics h2 {
+  margin: 0.25rem 0 0.4rem;
+  font-size: 0.9rem;
+}
+
+.diagnostics ul {
+  max-height: 14rem;
+  overflow-y: auto;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.diagnostics button {
+  width: 100%;
+  margin-bottom: 0.25rem;
+  text-align: left;
+}
+
+.diagnostics strong {
+  margin-right: 0.35rem;
+}
+
+.diagnostics .error strong {
+  color: #b91c1c;
+}
+
+.diagnostics .warning strong {
+  color: #a16207;
+}
+
+.diagnostic-target {
+  display: block;
+  color: #6b7280;
+  font-size: 0.75rem;
 }
 
 .metrics-panel {

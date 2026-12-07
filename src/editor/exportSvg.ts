@@ -2,30 +2,16 @@
 import { createElement as h } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { VisibleGraph } from '../types/graph';
-import { contentBoxes, drawEdges, type Box } from './geometry';
-import { ArrowMarkers, compositeNameBox, UML_THEME, UmlDiagram } from './UmlShapes';
-import { computeNodeLabelBox, computeRegionLabelBox } from './umlGeometry';
+import { drawEdges, type Box } from './geometry';
+import { ArrowMarkers, drawnBoxes, UML_THEME, UmlDiagram } from './UmlShapes';
 
 const PADDING = 24;
 // Characters XML 1.0 cannot carry at all, even escaped (imported names may hold them).
 const NOT_XML = /[^\t\n\r\x20-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/gu;
 
-/** Everything that gets drawn, including names that stick out of their shapes. */
+/** The box around everything drawnBoxes lists. */
 export function diagramBounds(graph: VisibleGraph): Box {
-  const boxes: Box[] = [...contentBoxes(graph)];
-  for (const node of graph.nodes) {
-    const name = node.kind === 'state' ? computeNodeLabelBox(node) : null;
-    if (name) boxes.push(name);
-  }
-  for (const region of graph.regions) {
-    const name =
-      region.role === 'orthogonal-region'
-        ? computeRegionLabelBox(region)
-        : region.role === 'composite'
-          ? compositeNameBox(region, graph.nodes)
-          : null;
-    if (name) boxes.push(name);
-  }
+  const boxes = drawnBoxes(graph);
   if (boxes.length === 0) return { x: 0, y: 0, width: 0, height: 0 };
   const left = Math.min(...boxes.map((box) => box.x));
   const top = Math.min(...boxes.map((box) => box.y));

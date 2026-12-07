@@ -7,7 +7,6 @@ import type {
   StateMachineDocument,
   StateNode,
   TransitionEdge,
-  VisibleGraph,
 } from '../types/graph';
 import { backend } from './backend';
 import { bentMidpoint, boxCenter, boxContains, selfLoopWaypoints, type Box } from './geometry';
@@ -18,6 +17,9 @@ const NEW_COMPOSITE_SIZE = { width: 260, height: 170 };
 const NEW_ORTHOGONAL_HEIGHT = 100;
 const NEW_ORTHOGONAL_WIDTH = 160;
 const ORTHOGONAL_PADDING = 12;
+/** Narrow or flat boxes can be imported; edits must not turn them inside out. */
+const MIN_ORTHOGONAL_WIDTH = 120;
+const MIN_REGION_HEIGHT = 40;
 const REGION_MARGIN = 24;
 /** How close to a border a click must be to put an entry/exit point on it. */
 const PORT_REACH = 24;
@@ -30,48 +32,6 @@ export type ElementChoice = VertexChoice | 'composite';
 export interface Created {
   doc: StateMachineDocument;
   id: string;
-}
-
-const NODE_UML_FIELDS = [
-  'umlKind',
-  'pseudostateKind',
-  'behaviors',
-  'submachine',
-  'internalTransitions',
-  'anonymous',
-] as const;
-const EDGE_UML_FIELDS = ['triggers', 'guard', 'effect', 'sourceText', 'labelOffset'] as const;
-const REGION_UML_FIELDS = ['role', 'behaviors', 'internalTransitions', 'anonymous', 'separatorSegments'] as const;
-
-function pick<T extends object, K extends keyof T>(source: T | undefined, keys: readonly K[]): Partial<Pick<T, K>> {
-  const picked: Partial<Pick<T, K>> = {};
-  for (const key of keys) {
-    if (source && source[key] !== undefined) picked[key] = source[key];
-  }
-  return picked;
-}
-
-/**
- * The visible graph with the UML fields on it. `projectVisibleGraph` does not
- * carry them across yet; once it does, this adds nothing and can be removed.
- */
-export function projectWithUml(doc: StateMachineDocument): VisibleGraph {
-  const graph = backend.projectVisibleGraph(doc);
-  const nodes = new Map(doc.nodes.map((node) => [node.id, node]));
-  const edges = new Map(doc.edges.map((edge) => [edge.id, edge]));
-  const regions = new Map(doc.regions.map((region) => [region.id, region]));
-  return {
-    nodes: graph.nodes.map((view) =>
-      view.kind === 'state' ? { ...view, ...pick(nodes.get(view.id), NODE_UML_FIELDS) } : view,
-    ),
-    edges: graph.edges.map((view) => {
-      const fields = pick(edges.get(view.id), EDGE_UML_FIELDS);
-      // The saved offset was measured against the path that collapsing replaced.
-      if (view.isRedirected) delete fields.labelOffset;
-      return { ...view, ...fields };
-    }),
-    regions: graph.regions.map((view) => ({ ...view, ...pick(regions.get(view.id), REGION_UML_FIELDS) })),
-  };
 }
 
 function unusedNumber(doc: StateMachineDocument, prefix: string): number {
@@ -336,7 +296,10 @@ export function addOrthogonalRegion(
     collapsed: false,
     role: 'orthogonal-region',
   });
-  const full = { x: composite.x + ORTHOGONAL_PADDING, width: composite.width - ORTHOGONAL_PADDING * 2 };
+  const full = {
+    x: composite.x + ORTHOGONAL_PADDING,
+    width: Math.max(MIN_ORTHOGONAL_WIDTH, composite.width - ORTHOGONAL_PADDING * 2),
+  };
 
   const existing = doc.regions.filter(
     (region) => region.parentId === compositeId && region.role === 'orthogonal-region',
@@ -375,7 +338,11 @@ export function addOrthogonalRegion(
       ...nodes.filter((node) => node.regionId === neighbour.id && !isConnectionPoint(node)),
       ...regions.filter((region) => region.parentId === neighbour.id),
     ];
-    const width = Math.max(neighbour.width, ...content.map((item) => item.x + item.width + clear - neighbour.x));
+    const width = Math.max(
+      MIN_ORTHOGONAL_WIDTH,
+      neighbour.width,
+      ...content.map((item) => item.x + item.width + clear - neighbour.x),
+    );
     const top = Math.min(...parts.map((region) => region.y));
     regions = regions.map((region) => (region.id === neighbour.id ? { ...region, width } : region));
     last = part(name, { x: neighbour.x + width, y: top, width: NEW_ORTHOGONAL_WIDTH, height: bottom - top });
@@ -398,8 +365,11 @@ export function addOrthogonalRegion(
 // A straight line would hide under an existing edge between the same two states,
 // and a self-loop would have no length, so those start out bent.
 function initialWaypoints(doc: StateMachineDocument, sourceId: string, targetId: string): Point[] {
-  const source = doc.nodes.find((node) => node.id === sourceId);
-  const target = doc.nodes.find((node) => node.id === targetId);
+  // Either end may be a composite state, which is a region here.
+  const boxOf = (id: string): Box | undefined =>
+    doc.nodes.find((node) => node.id === id) ?? doc.regions.find((region) => region.id === id);
+  const source = boxOf(sourceId);
+  const target = boxOf(targetId);
   if (!source || !target) return [];
   const existing = doc.edges.filter(
     (edge) =>
@@ -535,13 +505,51 @@ export function updateRegion(doc: StateMachineDocument, regionId: string, patch:
     ];
     const needed = Math.max(computeCompositeHeaderHeight(next) + 6, 20);
     const room = Math.min(...content.map((item) => item.y - needed)) - region.y;
-    extra = -Math.max(0, Math.min(-extra, room));
+    extra = -Math.max(0, Math.min(-extra, room, region.height - MIN_REGION_HEIGHT));
   }
   next.y -= extra;
   next.height += extra;
   let regions = doc.regions.map((item) => (item.id === regionId ? next : item));
   if (extra > 0) regions = growAncestors(regions, regionId);
   return settle({ ...doc, regions }, doc);
+}
+
+// --- removing ---------------------------------------------------------------
+
+export type ElementKind = 'node' | 'edge' | 'region';
+
+/** How many states and regions sit inside a region, at any depth: deleting it takes them along. */
+export function countContents(doc: StateMachineDocument, regionId: string): number {
+  const inside = new Set([regionId]);
+  // A Set also visits what is added while it is walked, so this reaches every depth.
+  for (const id of inside) {
+    for (const region of doc.regions) if (region.parentId === id) inside.add(region.id);
+  }
+  return inside.size - 1 + doc.nodes.filter((node) => node.regionId && inside.has(node.regionId)).length;
+}
+
+/** Stretch the parallel region next to a removed one over the band it leaves behind. */
+function closeGap(doc: StateMachineDocument, gone: RegionNode): StateMachineDocument {
+  const siblings = doc.regions.filter(
+    (region) => region.parentId === gone.parentId && region.role === 'orthogonal-region',
+  );
+  if (siblings.length === 0) return doc;
+  const stacked = isStacked([gone, ...siblings]);
+  const start = (box: Box) => (stacked ? box.y : box.x);
+  const end = (box: Box) => (stacked ? box.y + box.height : box.x + box.width);
+  const ordered = [...siblings].sort((a, b) => start(a) - start(b));
+  const heir = ordered.filter((region) => start(region) < start(gone)).at(-1) ?? ordered[0];
+  const from = Math.min(start(heir), start(gone));
+  const to = Math.max(end(heir), end(gone));
+  const grown = stacked ? { ...heir, y: from, height: to - from } : { ...heir, x: from, width: to - from };
+  return { ...doc, regions: doc.regions.map((region) => (region.id === heir.id ? grown : region)) };
+}
+
+/** Remove one element and whatever depends on it. A parallel region hands its room to a neighbour. */
+export function deleteElement(doc: StateMachineDocument, kind: ElementKind, id: string): StateMachineDocument {
+  const gone = kind === 'region' ? doc.regions.find((region) => region.id === id) : undefined;
+  const next = backend.removeElement(doc, id, kind);
+  return refreshSeparators(gone?.role === 'orthogonal-region' ? closeGap(next, gone) : next);
 }
 
 export function insertAt(points: Point[], index: number, point: Point): Point[] {
