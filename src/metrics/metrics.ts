@@ -25,7 +25,7 @@ function dot(a: Point, b: Point): number {
   return a.x * b.x + a.y * b.y;
 }
 
-function nodeCenter(node: VisibleNode): Point {
+function nodeCenter(node: Pick<VisibleNode, 'x' | 'y' | 'width' | 'height'>): Point {
   return {
     x: node.x + node.width / 2,
     y: node.y + node.height / 2,
@@ -513,7 +513,7 @@ function nodesOverlap(a: VisibleNode, b: VisibleNode): boolean {
  */
 export function evaluateLayout(doc: StateMachineDocument): LayoutMetrics {
   const visible = projectVisibleGraph(doc);
-  const nodeMap = new Map<string, VisibleNode>(visible.nodes.map((n) => [n.id, n]));
+  const nodeMap = new Map([...visible.nodes, ...visible.regions].map((n) => [n.id, n]));
 
   // 1. Node overlaps
   let nodeOverlaps = 0;

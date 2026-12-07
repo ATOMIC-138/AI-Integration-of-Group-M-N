@@ -25,7 +25,7 @@ function isSavedDocument(raw: string | ExternalGraphInput): boolean {
   try {
     const data: { schemaVersion?: unknown; layoutApplied?: unknown } | null =
       typeof raw === 'string' ? JSON.parse(raw) : raw;
-    return data?.schemaVersion === '1.0' && data.layoutApplied === true;
+    return (data?.schemaVersion === '1.0' || data?.schemaVersion === '1.1') && data.layoutApplied === true;
   } catch {
     return false; // not JSON: let the import report it
   }

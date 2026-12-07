@@ -36,9 +36,13 @@ const draw = (doc: StateMachineDocument, selection: Selection | null = null) =>
 const collapsedDoc = () => backend.toggleRegionCollapse(sampleDoc(), 'work', true);
 
 describe('DiagramCanvas', () => {
-  it('draws expanded regions dashed, states as rectangles and edges with arrows', () => {
+  it('projects legacy regions as named rounded composites and draws states and arrows', () => {
     const html = draw(sampleDoc());
-    expect(html).toContain('stroke-dasharray="6 4"');
+    // Stage 1 upgrades ordinary regions to composites. The WP3 renderer
+    // owns the solid outline and dashed parallel-lane separator tests.
+    expect(backend.projectVisibleGraph(sampleDoc()).regions[0].role).toBe('composite');
+    expect(html).toMatch(/data-region-id="work"[^>]*>\s*<rect[^>]*rx="[1-9]/);
+    expect(html).toContain('Working');
     expect(html).toContain('data-node-id="load"');
     expect(html).toContain('marker-end="url(#arrow)"');
     expect(html).not.toContain('<circle');
