@@ -293,10 +293,15 @@ export function useDiagramInteraction(
       setMenu(null);
       if (mode === 'add-state' && doc) {
         const at = screenToWorld(viewport, canvasPoint(event));
-        const created = element === 'composite' ? createComposite(doc, at) : createVertex(doc, at, element, direction);
-        setDoc(created.doc);
-        setSelection({ type: element === 'composite' ? 'region' : 'node', id: created.id });
-        setMode('select');
+        try {
+          const created = element === 'composite' ? createComposite(doc, at) : createVertex(doc, at, element, direction);
+          setDoc(created.doc);
+          setSelection({ type: element === 'composite' ? 'region' : 'node', id: created.id });
+          setMode('select');
+        } catch (error) {
+          // Stay in "add" mode, so that another place can be clicked.
+          notify(error instanceof Error ? error.message : String(error));
+        }
         return;
       }
       setSelection(null);

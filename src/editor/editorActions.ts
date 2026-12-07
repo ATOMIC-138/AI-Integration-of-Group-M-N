@@ -11,6 +11,7 @@ import type {
 import { backend } from './backend';
 import { bentMidpoint, boxCenter, boxContains, selfLoopWaypoints, type Box } from './geometry';
 import {
+  boxesOverlap,
   computeCompositeHeaderHeight,
   computeLabelSize,
   computeRegionLabelBox,
@@ -192,6 +193,24 @@ function growAncestors(regions: RegionNode[], regionId: string): RegionNode[] {
 
 // --- creating ---------------------------------------------------------------
 
+const NO_ROOM = '這個正交區域放不下這個元件，請放到較寬的區域。';
+
+/** Refuse a new state that would reach into the neighbouring parallel region. */
+function keptInRegion(doc: StateMachineDocument, nodeId: string): StateMachineDocument {
+  const node = doc.nodes.find((item) => item.id === nodeId)!;
+  const lane = doc.regions.find((item) => item.id === node.regionId && item.role === 'orthogonal-region');
+  const spills = doc.regions.some(
+    (other) =>
+      lane !== undefined &&
+      other.id !== lane.id &&
+      other.parentId === lane.parentId &&
+      other.role === 'orthogonal-region' &&
+      boxesOverlap(node, other),
+  );
+  if (spills) throw new Error(NO_ROOM);
+  return doc;
+}
+
 /** A new state centered on `center`, joining whatever region it was dropped into. */
 export function createState(doc: StateMachineDocument, center: Point): Created {
   const n = unusedNumber(doc, 'user-state-');
@@ -207,7 +226,7 @@ export function createState(doc: StateMachineDocument, center: Point): Created {
     regionId: regionAt(doc, center),
   });
   // moveNode owns the "grow the region around its child" rule.
-  return { id, doc: settle(backend.moveNode(added, id, x, y), doc) };
+  return { id, doc: settle(keptInRegion(backend.moveNode(added, id, x, y), id), doc) };
 }
 
 /** Any UML vertex centered on `center`. Fork and join bars follow the layout direction. */
@@ -255,36 +274,62 @@ export function createVertex(
   }
 
   const added = backend.addNode(doc, { ...node, regionId: regionAt(doc, center) });
-  return { id, doc: settle(backend.moveNode(added, id, x, y), doc) };
+  return { id, doc: settle(keptInRegion(backend.moveNode(added, id, x, y), id), doc) };
 }
 
-/** The part of a parallel region left free by the names written on its edges. */
-function laneInterior(doc: StateMachineDocument, lane: RegionNode): Box {
-  let [left, top, right, bottom] = [lane.x, lane.y, lane.x + lane.width, lane.y + lane.height];
-  const on = (a: number, b: number) => Math.abs(a - b) < 1;
+/** The parts of `room` left over around `hole`. */
+function around(room: Box, hole: Box): Box[] {
+  const parts = [
+    { ...room, height: hole.y - room.y },
+    { ...room, y: hole.y + hole.height, height: room.y + room.height - hole.y - hole.height },
+    { ...room, width: hole.x - room.x },
+    { ...room, x: hole.x + hole.width, width: room.x + room.width - hole.x - hole.width },
+  ];
+  return parts.filter((part) => part.width > 0 && part.height > 0);
+}
+
+/**
+ * Room for a box of at least `need` in a parallel region, nearest to `at` and
+ * clear of the region names written on its edges. A state's own name sits on its
+ * top border, so half the height of such a name is kept free above the box.
+ */
+function roomIn(
+  doc: StateMachineDocument,
+  lane: RegionNode,
+  at: Point,
+  need: { width: number; height: number },
+): Box | undefined {
+  let rooms: Box[] = [lane];
   for (const part of doc.regions) {
     if (part.parentId !== lane.parentId || part.role !== 'orthogonal-region') continue;
     const name = computeRegionLabelBox(part);
-    if (!name) continue;
-    const middle = boxCenter(name);
-    if (on(middle.y, lane.y)) top = Math.max(top, name.y + name.height);
-    else if (on(middle.y, lane.y + lane.height)) bottom = Math.min(bottom, name.y);
-    else if (on(middle.x, lane.x)) left = Math.max(left, name.x + name.width);
-    else if (on(middle.x, lane.x + lane.width)) right = Math.min(right, name.x);
+    if (name) rooms = rooms.flatMap((room) => (boxesOverlap(room, name) ? around(room, name) : [room]));
   }
-  // A state's own name sits on its top border, so leave room for the upper half of it.
   const head = computeLabelSize('A', 12).height / 2;
-  return { x: left, y: top + head, width: right - left, height: bottom - top - head };
+  const off = (room: Box) =>
+    distance(at, {
+      x: Math.max(room.x, Math.min(at.x, room.x + room.width)),
+      y: Math.max(room.y, Math.min(at.y, room.y + room.height)),
+    });
+  return rooms
+    .map((room) => ({
+      x: room.x + FIT_MARGIN,
+      y: room.y + head,
+      width: room.width - FIT_MARGIN * 2,
+      height: room.height - head - FIT_MARGIN,
+    }))
+    .filter((room) => room.width >= need.width && room.height >= need.height)
+    .sort((a, b) => off(a) - off(b))[0];
 }
 
 /** `box`, shrunk and shifted as needed to lie within `frame`. */
 function fitInside(box: Box, frame: Box): Box {
-  const width = Math.max(MIN_REGION_HEIGHT, Math.min(box.width, frame.width - FIT_MARGIN * 2));
-  const height = Math.max(MIN_REGION_HEIGHT, Math.min(box.height, frame.height - FIT_MARGIN * 2));
+  const width = Math.min(box.width, frame.width);
+  const height = Math.min(box.height, frame.height);
   const within = (at: number, start: number, end: number) => Math.max(start, Math.min(at, end));
   return {
-    x: within(box.x, frame.x + FIT_MARGIN, frame.x + frame.width - FIT_MARGIN - width),
-    y: within(box.y, frame.y + FIT_MARGIN, frame.y + frame.height - FIT_MARGIN - height),
+    x: within(box.x, frame.x, frame.x + frame.width - width),
+    y: within(box.y, frame.y, frame.y + frame.height - height),
     width,
     height,
   };
@@ -296,20 +341,20 @@ export function createComposite(doc: StateMachineDocument, center: Point): Creat
   const id = `user-composite-${n}`;
   const parentId = regionAt(doc, center);
   const lane = doc.regions.find((item) => item.id === parentId && item.role === 'orthogonal-region');
-  const box = {
+  const label = `Composite ${n}`;
+  let box: Box = {
     x: center.x - NEW_COMPOSITE_SIZE.width / 2,
     y: center.y - NEW_COMPOSITE_SIZE.height / 2,
     ...NEW_COMPOSITE_SIZE,
   };
-  const region: RegionNode = {
-    id,
-    label: `Composite ${n}`,
-    parentId,
-    // A parallel region cannot grow without running over its neighbour, so the new state fits itself in.
-    ...(lane ? fitInside(box, laneInterior(doc, lane)) : box),
-    collapsed: false,
-    role: 'composite',
-  };
+  if (lane) {
+    // A parallel region cannot grow without running over its neighbour, so the new state has to fit.
+    const need = { width: computeLabelSize(label, 12).width, height: MIN_REGION_HEIGHT };
+    const room = roomIn(doc, lane, center, need);
+    if (!room) throw new Error(NO_ROOM);
+    box = fitInside(box, room);
+  }
+  const region: RegionNode = { id, label, parentId, ...box, collapsed: false, role: 'composite' };
   const regions = [...doc.regions, region];
   return { id, doc: settle({ ...doc, regions: lane ? regions : growAncestors(regions, id) }, doc) };
 }

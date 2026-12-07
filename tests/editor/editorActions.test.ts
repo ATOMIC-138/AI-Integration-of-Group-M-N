@@ -360,3 +360,61 @@ describe('showing the target of a diagnostic', () => {
     expect(panned).toEqual({ x: -1610, y: 190, scale: 1 });
   });
 });
+
+describe('parallel regions too narrow for a new element', () => {
+  /** Three regions side by side, separators drawn; the first or the middle one is `width` wide. */
+  const narrow = (width: number, which: 'first' | 'middle' = 'first'): StateMachineDocument => {
+    const widths = which === 'first' ? [width, 150, 150] : [150, width, 150];
+    const frame = { parentId: null, x: 0, y: 0, width: 600, height: 200, collapsed: false };
+    const doc: StateMachineDocument = { ...sampleDoc(), nodes: [], edges: [] };
+    doc.regions = [{ id: 'c', label: 'C', role: 'composite', ...frame }];
+    let x = 15;
+    widths.forEach((w, i) => {
+      const line = (from: number, to: number): [{ x: number; y: number }, { x: number; y: number }] => [
+        { x, y: from },
+        { x, y: to },
+      ];
+      const separatorSegments = i > 0 ? [line(20, 90), line(130, 190)] : undefined;
+      const lane = { id: `l${i}`, label: `Monitoring ${i}`, parentId: 'c', x, y: 20, width: w, height: 170, collapsed: false };
+      doc.regions.push({ ...lane, role: 'orthogonal-region', separatorSegments });
+      x += w;
+    });
+    return doc;
+  };
+  const middleOf = (doc: StateMachineDocument, id: string) => {
+    const lane = doc.regions.find((region) => region.id === id)!;
+    return { x: lane.x + lane.width / 2, y: lane.y + 40 };
+  };
+
+  // 36px: the box itself would cross the divider. 65px: only its name would.
+  it.each([36, 65])('refuses a composite that a %ipx region cannot hold', (width) => {
+    const doc = narrow(width);
+    expect(() => createComposite(doc, middleOf(doc, 'l0'))).toThrow(/放不下/);
+  });
+
+  it('refuses a state squeezed between two dividers, but not a small pseudostate', () => {
+    const doc = narrow(65, 'middle');
+    expect(() => createState(doc, middleOf(doc, 'l1'))).toThrow(/放不下/);
+    expect(() => createVertex(doc, middleOf(doc, 'l1'), 'submachine')).toThrow(/放不下/);
+    expect(() => createVertex(doc, middleOf(doc, 'l1'), 'choice')).not.toThrow();
+    // At the end of the row a region can still grow outwards.
+    const end = narrow(65);
+    expect(() => createState(end, middleOf(end, 'l0'))).not.toThrow();
+  });
+
+  it('puts a composite where it fits, clear of the names on both dividers', () => {
+    const doc = narrow(150, 'middle');
+    const { doc: next, id } = createComposite(doc, middleOf(doc, 'l1'));
+    const composite = next.regions.find((region) => region.id === id)!;
+    const lane = next.regions.find((region) => region.id === 'l1')!;
+    const name = computeRegionLabelBox(composite)!;
+    expect(composite.width).toBeGreaterThanOrEqual(name.width);
+    for (const box of [composite, name]) {
+      expect(box.x).toBeGreaterThanOrEqual(lane.x);
+      expect(box.x + box.width).toBeLessThanOrEqual(lane.x + lane.width);
+      for (const other of next.regions.filter((region) => region.role === 'orthogonal-region')) {
+        expect(boxesOverlap(box, computeRegionLabelBox(other)!)).toBe(false);
+      }
+    }
+  });
+});
