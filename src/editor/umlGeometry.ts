@@ -275,12 +275,12 @@ export function normalizeNodeSizeForLayout(
   if (node.umlKind === 'pseudostate' || node.umlKind === 'final') {
     return computeUmlNodeSize(node, direction);
   }
+  const hasUmlKind = node.umlKind !== undefined;
   const hasBehaviors = Boolean(node.behaviors && formatBehaviorLines(node.behaviors).length > 0);
   const hasInternals = Boolean(node.internalTransitions && node.internalTransitions.length > 0);
   const hasSubmachine = Boolean(node.submachine);
-  const hasLabel = Boolean(node.label && node.label.trim().length > 0);
-  // Preserve explicit legacy fixture node dimensions (e.g. 30x25, 220x75) when no UML content demands expansion.
-  if (node.width > 0 && node.height > 0 && !hasBehaviors && !hasInternals && !hasSubmachine && !hasLabel) {
+  // Preserve explicit legacy/imported node dimensions (e.g. 30x25, 40x30, 220x75) when no UML metadata demands expansion.
+  if (node.width > 0 && node.height > 0 && !hasUmlKind && !hasBehaviors && !hasInternals && !hasSubmachine) {
     return { width: node.width, height: node.height };
   }
   const computed = computeUmlNodeSize(node, direction);
@@ -305,11 +305,29 @@ export function computeCompositeHeaderHeight(
 }
 
 export function computeRegionLabelBox(
-  region: Pick<RegionNode, 'x' | 'y' | 'width' | 'height' | 'label' | 'anonymous' | 'role'>,
+  region: Pick<
+    RegionNode,
+    'x' | 'y' | 'width' | 'height' | 'label' | 'anonymous' | 'role' | 'separatorSegments'
+  >,
 ): RectBox | null {
   if (region.anonymous || !region.label?.trim()) return null;
   const fontSize = region.role === 'orthogonal-region' ? 11 : 12;
   const { width, height } = computeLabelSize(region.label, fontSize);
+  if (
+    region.role === 'orthogonal-region' &&
+    region.separatorSegments &&
+    region.separatorSegments.length >= 2
+  ) {
+    const [first, second] = region.separatorSegments;
+    const cx = (first[1].x + second[0].x) / 2;
+    const cy = (first[1].y + second[0].y) / 2;
+    return {
+      x: cx - width / 2,
+      y: cy - height / 2,
+      width,
+      height,
+    };
+  }
   return {
     x: region.x + region.width / 2 - width / 2,
     y: region.y - height / 2,
@@ -560,15 +578,33 @@ export function computeEdgeLabelBox(
   };
 }
 
+export interface EdgeLabelPlacementOptions {
+  /** Soft bounding container (e.g. enclosing composite) to keep internal edge labels inside. */
+  container?: RectBox;
+  /** Maximum distance from the edge anchor point to the nearest point on the label box. */
+  maxDistance?: number;
+}
+
+function pointToBoxDistance(p: Point, box: RectBox): number {
+  const dx = Math.max(box.x - p.x, 0, p.x - (box.x + box.width));
+  const dy = Math.max(box.y - p.y, 0, p.y - (box.y + box.height));
+  return Math.hypot(dx, dy);
+}
+
 export function placeEdgeLabelAvoidingObstacles(
   points: readonly Point[],
   text: string,
   obstacles: readonly RectBox[],
   clearance = 8,
+  options?: EdgeLabelPlacementOptions,
 ): Point | undefined {
   const base = computeEdgeLabelBox(points, text);
   if (!base) return undefined;
-  if (!obstacles.some((obs) => boxesOverlap(base.box, obs))) {
+  const container = options?.container;
+  const outsideArea = (box: RectBox) =>
+    container ? Math.max(0, box.width * box.height - overlapArea(box, container)) : 0;
+
+  if (!obstacles.some((obs) => boxesOverlap(base.box, obs)) && outsideArea(base.box) <= EPSILON) {
     return undefined;
   }
 
@@ -579,40 +615,89 @@ export function placeEdgeLabelAvoidingObstacles(
     return { a, b, len: Math.abs(b.x - a.x) + Math.abs(b.y - a.y) };
   }).sort((u, v) => v.len - u.len);
 
-  const offsets = [clearance, clearance + 12, clearance + 24, clearance + 48, clearance + 80];
-  let bestArea = Infinity;
-  let bestDist = Infinity;
+  const offsets = [clearance, clearance + 10, clearance + 20, clearance + 32, clearance + 48];
+  const maxDist = options?.maxDistance ?? Math.max(56, clearance + 48);
+
+  const baseOverlap = obstacles.reduce((sum, obs) => sum + overlapArea(base.box, obs), 0);
+  let bestPenalty = baseOverlap + outsideArea(base.box) * 0.25;
+  let bestEdgeDist = 0;
+  let bestOriginDist = 0;
   let bestOrigin: Point | undefined;
 
   for (const offset of offsets) {
-    for (const { a, b } of segments) {
-      const mx = (a.x + b.x) / 2;
-      const my = (a.y + b.y) / 2;
-      const candidates: Point[] = [
-        { x: mx - w / 2, y: my - h - offset },
-        { x: mx - w / 2, y: my + offset },
-        { x: mx + offset, y: my - h / 2 },
-        { x: mx - w - offset, y: my - h / 2 },
-      ];
-      for (const origin of candidates) {
-        const cand: RectBox = { x: origin.x, y: origin.y, width: w, height: h };
-        let area = 0;
-        for (const obs of obstacles) {
-          area += overlapArea(cand, obs);
+    let zeroEdgeDist = Infinity;
+    let zeroOriginDist = Infinity;
+    let zeroOrigin: Point | undefined;
+
+    for (const { a, b, len } of segments) {
+      const fractions = len >= 24 ? [0.5, 0.35, 0.65] : [0.5];
+      for (const frac of fractions) {
+        const px = a.x + (b.x - a.x) * frac;
+        const py = a.y + (b.y - a.y) * frac;
+        const anchor: Point = { x: px, y: py };
+        const candidates: Point[] = [
+          { x: px - w / 2, y: py - h - offset },
+          { x: px - w / 2, y: py + offset },
+          { x: px + offset, y: py - h / 2 },
+          { x: px - w - offset, y: py - h / 2 },
+          { x: px - w * 0.25, y: py - h - offset },
+          { x: px - w * 0.75, y: py - h - offset },
+          { x: px - w * 0.25, y: py + offset },
+          { x: px - w * 0.75, y: py + offset },
+        ];
+        if (container && container.width >= w + 4) {
+          const clampedX = Math.max(
+            container.x + 2,
+            Math.min(container.x + container.width - w - 2, px - w / 2),
+          );
+          candidates.push(
+            { x: clampedX, y: py - h - offset },
+            { x: clampedX, y: py + offset },
+            { x: clampedX, y: py - h / 2 },
+          );
         }
-        if (area <= EPSILON) {
-          return {
-            x: origin.x - base.defaultOrigin.x,
-            y: origin.y - base.defaultOrigin.y,
-          };
-        }
-        const dist = Math.hypot(origin.x - base.defaultOrigin.x, origin.y - base.defaultOrigin.y);
-        if (area < bestArea - EPSILON || (Math.abs(area - bestArea) <= EPSILON && dist < bestDist)) {
-          bestArea = area;
-          bestDist = dist;
-          bestOrigin = origin;
+        for (const origin of candidates) {
+          const cand: RectBox = { x: origin.x, y: origin.y, width: w, height: h };
+          const edgeDist = pointToBoxDistance(anchor, cand);
+          if (edgeDist > maxDist) continue;
+          let overlap = 0;
+          for (const obs of obstacles) {
+            overlap += overlapArea(cand, obs);
+          }
+          const outside = outsideArea(cand);
+          const originDist = Math.hypot(origin.x - base.defaultOrigin.x, origin.y - base.defaultOrigin.y);
+          if (overlap <= EPSILON && outside <= EPSILON) {
+            if (
+              edgeDist < zeroEdgeDist - EPSILON ||
+              (Math.abs(edgeDist - zeroEdgeDist) <= EPSILON && originDist < zeroOriginDist)
+            ) {
+              zeroEdgeDist = edgeDist;
+              zeroOriginDist = originDist;
+              zeroOrigin = origin;
+            }
+            continue;
+          }
+          const penalty = overlap + outside * 0.25;
+          if (
+            penalty < bestPenalty - EPSILON ||
+            (Math.abs(penalty - bestPenalty) <= EPSILON &&
+              (edgeDist < bestEdgeDist - EPSILON ||
+                (Math.abs(edgeDist - bestEdgeDist) <= EPSILON && originDist < bestOriginDist)))
+          ) {
+            bestPenalty = penalty;
+            bestEdgeDist = edgeDist;
+            bestOriginDist = originDist;
+            bestOrigin = origin;
+          }
         }
       }
+    }
+
+    if (zeroOrigin) {
+      return {
+        x: zeroOrigin.x - base.defaultOrigin.x,
+        y: zeroOrigin.y - base.defaultOrigin.y,
+      };
     }
   }
 

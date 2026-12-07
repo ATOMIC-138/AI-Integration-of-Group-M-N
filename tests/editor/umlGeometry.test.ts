@@ -137,9 +137,34 @@ describe('umlGeometry sizing, header height, and bars', () => {
     });
   });
 
-  it('grows state/submachine size for CJK labels and compartments while preserving small label-less test nodes', () => {
+  it('grows UML state/submachine size while preserving explicit dimensions on legacy or imported small nodes', () => {
     const legacySmall: StateNode = { id: 'inside', x: 0, y: 0, width: 30, height: 25, regionId: 'child' };
     expect(normalizeNodeSizeForLayout(legacySmall, 'LR')).toEqual({ width: 30, height: 25 });
+
+    const importedLabeledSmall: StateNode = {
+      id: 'n1',
+      label: 'n1',
+      x: 0,
+      y: 0,
+      width: 40,
+      height: 30,
+      regionId: null,
+    };
+    expect(normalizeNodeSizeForLayout(importedLabeledSmall, 'LR')).toEqual({ width: 40, height: 30 });
+
+    const explicitUmlState: StateNode = {
+      id: 's1',
+      label: 'Active',
+      umlKind: 'state',
+      x: 0,
+      y: 0,
+      width: 40,
+      height: 30,
+      regionId: null,
+    };
+    const expanded = normalizeNodeSizeForLayout(explicitUmlState, 'LR');
+    expect(expanded.width).toBeGreaterThanOrEqual(100);
+    expect(expanded.height).toBeGreaterThanOrEqual(48);
 
     const richState: StateNode = {
       id: 'ctrl',
@@ -184,6 +209,28 @@ describe('umlGeometry sizing, header height, and bars', () => {
     expect(regBox).not.toBeNull();
     expect(regBox!.x + regBox!.width / 2).toBeCloseTo(220, 6);
     expect(regBox!.y + regBox!.height / 2).toBeCloseTo(50, 6);
+
+    const tbOrthBox = computeRegionLabelBox({
+      x: 120,
+      y: 20,
+      width: 110,
+      height: 160,
+      label: 'Monitoring',
+      role: 'orthogonal-region',
+      separatorSegments: [
+        [
+          { x: 120, y: 20 },
+          { x: 120, y: 86 },
+        ],
+        [
+          { x: 120, y: 114 },
+          { x: 120, y: 180 },
+        ],
+      ],
+    });
+    expect(tbOrthBox).not.toBeNull();
+    expect(tbOrthBox!.x + tbOrthBox!.width / 2).toBeCloseTo(120, 6);
+    expect(tbOrthBox!.y + tbOrthBox!.height / 2).toBeCloseTo(100, 6);
 
     const psBox = computeNodeLabelBox({
       id: 'c1',
@@ -325,5 +372,21 @@ describe('umlGeometry edge label layout and collision avoidance', () => {
         obs.y + obs.height <= shifted.y + 1e-6;
       expect(disjoint).toBe(true);
     }
+
+    // Short vertical segment with long label stays inside the enclosing container and near the segment.
+    const shortSeg = [
+      { x: 180, y: 100 },
+      { x: 180, y: 148 },
+    ];
+    const container = { x: 20, y: 40, width: 320, height: 180 };
+    const longText = 'tick [ready && armed] / emitSignal()';
+    const vertObstacles = [{ x: 188, y: 108, width: 40, height: 28 }];
+    const insideOffset = placeEdgeLabelAvoidingObstacles(shortSeg, longText, vertObstacles, 8, { container });
+    expect(insideOffset).toBeDefined();
+    const placed = computeEdgeLabelBox(shortSeg, longText, insideOffset)!.box;
+    expect(placed.x).toBeGreaterThanOrEqual(container.x);
+    expect(placed.x + placed.width).toBeLessThanOrEqual(container.x + container.width);
+    expect(placed.y).toBeGreaterThanOrEqual(container.y);
+    expect(placed.y + placed.height).toBeLessThanOrEqual(container.y + container.height);
   });
 });
