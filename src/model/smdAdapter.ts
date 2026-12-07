@@ -1,5 +1,6 @@
 import { computeUmlNodeSize } from '../editor/umlGeometry';
 import type { StateMachineDocument, StateNode, TransitionEdge } from '../types/graph';
+import { commonRegion, endpointRegionChain } from './regionHierarchy';
 import { edgeFields, id, list, nodeFields, record, regionFields } from './umlFields';
 
 // Group N 0.1.0-draft stores transitions inside regions. Resolve endpoints only
@@ -117,5 +118,14 @@ export function importSmd(raw: unknown): StateMachineDocument {
   visit(root.regions, null);
   for (const e of doc.edges)
     if (!endpoints.has(e.source) || !endpoints.has(e.target)) throw Error('Unknown SMD endpoint on ' + e.id);
+  const chain = endpointRegionChain(doc);
+  // Remember the original common region so a source-file warning does not
+  // turn into an unfixable warning when the editor re-parents the endpoints.
+  doc.metadata = {
+    ...doc.metadata,
+    smdOriginalCommonOwners: Object.fromEntries(
+      doc.edges.map((edge) => [edge.id, commonRegion(chain(edge.source), chain(edge.target))]),
+    ),
+  };
   return doc;
 }

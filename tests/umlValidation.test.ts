@@ -85,3 +85,51 @@ it('detects a pseudostate with missing subtype on the branched side of a fork or
     expect.arrayContaining(['uml-fork-target', 'uml-join-source']),
   );
 });
+
+it('reports the original SMD owner only while the endpoints stay in that hierarchy', () => {
+  const imported = b.importExternalGraph({
+    schemaVersion: '0.1.0-draft',
+    id: 'machine',
+    regions: [
+      {
+        id: 'root',
+        vertices: [
+          {
+            id: 'container',
+            kind: 'composite',
+            regions: [
+              {
+                id: 'inner',
+                vertices: [
+                  { id: 'a', kind: 'state' },
+                  { id: 'b', kind: 'state' },
+                ],
+                transitions: [],
+              },
+            ],
+          },
+        ],
+        transitions: [{ id: 'edge', sourceId: 'a', targetId: 'b' }],
+      },
+    ],
+  });
+  const ownerWarnings = (doc: typeof imported) =>
+    b.validateUmlDocument(doc).filter((d) => d.code === 'uml-region-owner');
+  expect(ownerWarnings(imported).map((d) => d.elementId)).toEqual(['edge']);
+  expect(ownerWarnings(b.loadSavedDocument(b.exportDocument(imported)))).toHaveLength(1);
+  const moved = b.addRegion(imported, {
+    id: 'lane',
+    parentId: 'container',
+    role: 'orthogonal-region',
+    x: 0,
+    y: 0,
+    width: 240,
+    height: 160,
+  });
+  moved.nodes = moved.nodes.map((n) => ({ ...n, regionId: 'lane' }));
+  expect(ownerWarnings(moved)).toEqual([]);
+  expect(ownerWarnings(b.loadSavedDocument(b.exportDocument(moved)))).toEqual([]);
+  const olderSave = structuredClone(moved);
+  delete olderSave.metadata?.smdOriginalCommonOwners;
+  expect(ownerWarnings(olderSave)).toEqual([]);
+});
