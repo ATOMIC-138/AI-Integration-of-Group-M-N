@@ -6,7 +6,6 @@ import * as layout from '../layout';
 import * as metrics from '../metrics';
 import * as model from '../model';
 import type {
-  ExternalGraphInput,
   LayoutComparison,
   LayoutMetrics,
   LayoutOptions,
@@ -20,7 +19,7 @@ import type {
 
 export interface Backend {
   // src/model (Member A)
-  importExternalGraph: (rawJson: string | ExternalGraphInput) => StateMachineDocument;
+  importExternalGraph: (rawJson: unknown) => StateMachineDocument;
   exportDocument: (doc: StateMachineDocument) => string;
   loadSavedDocument: (rawJson: string | unknown) => StateMachineDocument;
   projectVisibleGraph: (doc: StateMachineDocument) => VisibleGraph;
@@ -29,6 +28,12 @@ export interface Backend {
   addNode: (doc: StateMachineDocument, node: Omit<StateNode, 'isUserCreated'>) => StateMachineDocument;
   addEdge: (doc: StateMachineDocument, edge: Omit<TransitionEdge, 'isUserCreated'>) => StateMachineDocument;
   toggleRegionCollapse: (doc: StateMachineDocument, regionId: string, collapsed?: boolean) => StateMachineDocument;
+  addRegion: typeof model.addRegion;
+  updateNodeProperties: typeof model.updateNodeProperties;
+  updateEdgeProperties: typeof model.updateEdgeProperties;
+  updateRegionProperties: typeof model.updateRegionProperties;
+  removeElement: typeof model.removeElement;
+  validateUmlDocument: typeof model.validateUmlDocument;
   // src/metrics (Member A)
   evaluateLayout: (doc: StateMachineDocument) => LayoutMetrics;
   compareLayouts: (baselineDoc: StateMachineDocument, optimizedDoc: StateMachineDocument) => LayoutComparison;

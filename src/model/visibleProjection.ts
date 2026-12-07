@@ -7,7 +7,7 @@ import type {
   VisibleRegion,
 } from '../types/graph';
 
-const DEFAULT_COLLAPSED_RADIUS = 36;
+import { proxySize } from './regionGeometry';
 
 /**
  * Finds the outermost collapsed ancestor region for a given starting regionId.
@@ -39,7 +39,7 @@ function findOutermostCollapsedRegion(
 /**
  * Pure projection from UnderlyingGraph (StateMachineDocument) to VisibleGraph.
  *
- * - Expanded regions render as dotted boundaries with their internal nodes/edges.
+ * - Legacy regions use composite frames. Only parallel lanes have dashed dividers.
  * - Collapsed regions render as standard circular proxy nodes, hiding internal
  *   nodes, sub-regions, and internal edges while redirecting cross-boundary edges
  *   to the outermost collapsed ancestor region.
@@ -60,33 +60,29 @@ export function projectVisibleGraph(doc: StateMachineDocument): VisibleGraph {
     }
 
     if (region.collapsed) {
-      const radius = region.collapsedRadius ?? DEFAULT_COLLAPSED_RADIUS;
+      const { radius, width, height } = proxySize(region);
       const center = region.collapsedPosition ?? {
         x: region.x + region.width / 2,
         y: region.y + region.height / 2,
       };
       visibleNodes.push({
         id: region.id,
-        label: region.label,
+        label: region.anonymous ? '' : region.label,
         kind: 'collapsed-region',
-        x: center.x - radius,
+        x: center.x - width / 2,
         y: center.y - radius,
-        width: radius * 2,
-        height: radius * 2,
+        width,
+        height,
+        anonymous: region.anonymous,
+        behaviors: structuredClone(region.behaviors),
+        internalTransitions: structuredClone(region.internalTransitions),
         radius,
         regionId: region.parentId,
         sourceRegionId: region.id,
       });
     } else {
-      visibleRegions.push({
-        id: region.id,
-        label: region.label,
-        parentId: region.parentId,
-        x: region.x,
-        y: region.y,
-        width: region.width,
-        height: region.height,
-      });
+      const { collapsed, collapsedRadius, collapsedPosition, ...view } = region;
+      visibleRegions.push({ ...structuredClone(view), role: view.role ?? 'composite' });
     }
   }
 
@@ -97,17 +93,7 @@ export function projectVisibleGraph(doc: StateMachineDocument): VisibleGraph {
       continue;
     }
 
-    visibleNodes.push({
-      id: node.id,
-      label: node.label,
-      kind: 'state',
-      x: node.x,
-      y: node.y,
-      width: node.width,
-      height: node.height,
-      regionId: node.regionId,
-      isUserCreated: node.isUserCreated,
-    });
+    visibleNodes.push({ ...structuredClone(node), kind: 'state' });
   }
 
   const visibleEdges: VisibleEdge[] = [];
@@ -115,35 +101,37 @@ export function projectVisibleGraph(doc: StateMachineDocument): VisibleGraph {
   for (const edge of doc.edges) {
     const srcNode = nodeMap.get(edge.source);
     const tgtNode = nodeMap.get(edge.target);
-    if (!srcNode || !tgtNode) {
-      continue;
-    }
-
-    const srcCollapsed = findOutermostCollapsedRegion(srcNode.regionId, regionMap);
-    const tgtCollapsed = findOutermostCollapsedRegion(tgtNode.regionId, regionMap);
+    if ((!srcNode && !regionMap.has(edge.source)) || (!tgtNode && !regionMap.has(edge.target))) continue;
+    const srcCollapsed = findOutermostCollapsedRegion(srcNode ? srcNode.regionId : edge.source, regionMap);
+    const tgtCollapsed = findOutermostCollapsedRegion(tgtNode ? tgtNode.regionId : edge.target, regionMap);
 
     const displaySource = srcCollapsed ? srcCollapsed.id : edge.source;
     const displayTarget = tgtCollapsed ? tgtCollapsed.id : edge.target;
 
     // Both endpoints belong to the same collapsed region -> internal edge, hide it.
-    if (srcCollapsed && tgtCollapsed && srcCollapsed.id === tgtCollapsed.id) {
+    if (
+      srcCollapsed &&
+      tgtCollapsed &&
+      srcCollapsed.id === tgtCollapsed.id &&
+      !(edge.source === srcCollapsed.id && edge.target === srcCollapsed.id)
+    ) {
       continue;
     }
 
     const isRedirected = Boolean(srcCollapsed || tgtCollapsed);
 
+    const { source, target, ...view } = structuredClone(edge);
+    if (isRedirected) {
+      view.waypoints = [];
+      delete view.labelOffset;
+    }
     visibleEdges.push({
-      id: edge.id,
-      originalSource: edge.source,
-      originalTarget: edge.target,
+      ...view,
+      originalSource: source,
+      originalTarget: target,
       displaySource,
       displayTarget,
-      label: edge.label,
-      // When redirected to a collapsed circular proxy, render a clean direct path
-      // while leaving UnderlyingGraph's original waypoints untouched for expand().
-      waypoints: isRedirected ? [] : edge.waypoints.map((p) => ({ x: p.x, y: p.y })),
       isRedirected,
-      isUserCreated: edge.isUserCreated,
     });
   }
 

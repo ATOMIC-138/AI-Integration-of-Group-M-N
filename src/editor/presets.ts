@@ -1,5 +1,5 @@
 /// <reference types="vite/client" />
-/** "Load Preset" choices: Member A's fixtures/*.json. */
+/** "Load Preset" choices: Group M graphs and Group N SMD examples, discovered from fixtures/*.json. */
 import type { ExternalGraphInput } from '../types/graph';
 import { openExternalGraph, type OpenedDocument } from './session';
 

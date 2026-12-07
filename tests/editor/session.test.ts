@@ -1,5 +1,5 @@
 /** Written against `backend`, so these double as integration checks of Members A and B. */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { backend } from '../../src/editor/backend';
 import { createState } from '../../src/editor/editorActions';
 import { openPreset, presets } from '../../src/editor/presets';
@@ -86,5 +86,28 @@ describe('collapse and expand', () => {
     expect(collapsed.edges).toEqual(original.edges);
     const expanded = backend.toggleRegionCollapse(collapsed, 'work', false);
     expect(backend.projectVisibleGraph(expanded)).toEqual(backend.projectVisibleGraph(original));
+  });
+});
+
+describe('layout direction', () => {
+  const chain = { nodes: [{ id: 'a' }, { id: 'b' }], edges: [{ source: 'a', target: 'b' }] };
+
+  it('lays out left to right unless asked to go downwards', () => {
+    const [across, down] = [openExternalGraph(chain), openExternalGraph(chain, { direction: 'TB' })];
+    const delta = ({ doc }: typeof across) => ({ x: doc.nodes[1].x - doc.nodes[0].x, y: doc.nodes[1].y - doc.nodes[0].y });
+    expect(delta(across).x).toBeGreaterThan(Math.abs(delta(across).y));
+    expect(delta(down).y).toBeGreaterThan(Math.abs(delta(down).x));
+  });
+
+  it('never lays out a saved 1.1 file again', () => {
+    const layout = vi.spyOn(backend, 'computeLayout');
+    const saved = JSON.stringify({ ...sampleDoc(), schemaVersion: '1.1' });
+    try {
+      openExternalGraph(saved);
+    } catch {
+      // The loader may not read 1.1 yet; failing is fine, re-arranging the diagram is not.
+    }
+    expect(layout).not.toHaveBeenCalled();
+    layout.mockRestore();
   });
 });
