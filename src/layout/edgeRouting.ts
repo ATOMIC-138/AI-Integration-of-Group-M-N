@@ -172,14 +172,57 @@ function connectGuides(points: readonly Point[], padded: readonly LayoutBox[], u
   return path;
 }
 
-function staysOutsideTerminals(path: readonly Point[], source: LayoutBox, target: LayoutBox, loop: boolean): boolean {
+export interface EndpointRoutingHint {
+  /** For fork/join bars: evenly distributed branch index & total count on this side. */
+  barSlot?: { index: number; count: number };
+  /** For entryPoint/exitPoint on a composite border: enforced approach/departure unit normal. */
+  boundaryNormal?: Point;
+  /** True when the transition enters/leaves inside this endpoint box (inward composite transition). */
+  inward?: boolean;
+}
+
+export interface EdgeRoutingHints {
+  source?: EndpointRoutingHint;
+  target?: EndpointRoutingHint;
+}
+
+function barSlotGuide(box: LayoutBox, toward: Point, slot: { index: number; count: number }, lead: number): Point {
+  const frac = (slot.index + 1) / (slot.count + 1);
+  if (box.width <= box.height) {
+    // Vertical bar (LR): spread vertically along height, push horizontally toward `toward`.
+    const dir = toward.x >= box.x + box.width / 2 ? 1 : -1;
+    const edgeX = dir > 0 ? box.x + box.width : box.x;
+    return { x: edgeX + dir * lead, y: box.y + box.height * frac };
+  }
+  // Horizontal bar (TB): spread horizontally along width, push vertically toward `toward`.
+  const dir = toward.y >= box.y + box.height / 2 ? 1 : -1;
+  const edgeY = dir > 0 ? box.y + box.height : box.y;
+  return { x: box.x + box.width * frac, y: edgeY + dir * lead };
+}
+
+function boundaryNormalGuide(box: LayoutBox, normal: Point, clearance: number): Point {
+  const origin = center(box);
+  const half = Math.abs(normal.x) >= Math.abs(normal.y) ? box.width / 2 : box.height / 2;
+  const lead = half + Math.max(clearance + 3, 10);
+  return { x: origin.x + normal.x * lead, y: origin.y + normal.y * lead };
+}
+
+function staysOutsideTerminals(
+  path: readonly Point[],
+  source: LayoutBox,
+  target: LayoutBox,
+  loop: boolean,
+  inwardSource = false,
+  inwardTarget = false,
+): boolean {
   const last = path.length - 1;
   if (last < 2) return !loop;
   // The renderer needs a point beyond the outline to clip each arrow to the correct side.
-  if (inside(path[1], padBox(source, 2 * EPSILON)) || inside(path[last - 1], padBox(target, 2 * EPSILON))) return false;
+  if (!inwardSource && inside(path[1], padBox(source, 2 * EPSILON))) return false;
+  if (!inwardTarget && inside(path[last - 1], padBox(target, 2 * EPSILON))) return false;
   for (let i = 1; i <= last; i++) {
-    if (i !== 1 && !(loop && i === last) && hitsBox(path[i - 1], path[i], source)) return false;
-    if (!loop && i !== last && hitsBox(path[i - 1], path[i], target)) return false;
+    if (!inwardSource && i !== 1 && !(loop && i === last) && hitsBox(path[i - 1], path[i], source)) return false;
+    if (!inwardTarget && !loop && i !== last && hitsBox(path[i - 1], path[i], target)) return false;
   }
   return true;
 }
@@ -189,6 +232,7 @@ export function routeEdge(
   geometry: { source: LayoutBox; target: LayoutBox; guides: readonly Point[]; blockers: readonly LayoutBox[]; bounds: LayoutBox },
   settings: LayoutSettings,
   lane: { feedback?: Lane & { loopReach: number }; alternateSide?: boolean; parallel: Lane },
+  hints?: EdgeRoutingHints,
 ): Point[] {
   const { source, target, guides, blockers, bounds } = geometry;
   const { feedback, alternateSide, parallel } = lane;
@@ -197,6 +241,13 @@ export function routeEdge(
   const horizontal = settings.direction === 'LR';
   const clearance = Math.min(5, settings.nodeSpacing / 5, settings.layerSpacing / 5, settings.regionPadding / 2);
   const obstacles = blockers.map((box) => padBox(box, clearance));
+  const loop = edge.source === edge.target;
+  const inwardSource = Boolean(hints?.source?.inward);
+  const inwardTarget = Boolean(hints?.target?.inward);
+  const hasSourceBarSlot = Boolean(hints?.source?.barSlot && hints.source.barSlot.count > 1);
+  const hasTargetBarSlot = Boolean(hints?.target?.barSlot && hints.target.barSlot.count > 1);
+  const hasSourceCustom = hasSourceBarSlot || Boolean(hints?.source?.boundaryNormal);
+  const hasTargetCustom = hasTargetBarSlot || Boolean(hints?.target?.boundaryNormal);
 
   let controls: Point[] = [...guides];
   const crossAxis = horizontal ? 'y' : 'x';
@@ -204,15 +255,15 @@ export function routeEdge(
   const depth = horizontal ? 'width' : 'height';
   const breadth = horizontal ? 'height' : 'width';
   const fraction = (item: Lane) => (item.index + 1) / (item.count + 1);
-  if (edge.source === edge.target) {
-    const lane = selfLoopReach(parallel.count, settings) * (parallel.index + 1) / parallel.count;
+  if (loop) {
+    const reach = selfLoopReach(parallel.count, settings) * (parallel.index + 1) / parallel.count;
     if (horizontal) {
-      const right = source.x + source.width + lane;
-      const top = source.y - lane;
+      const right = source.x + source.width + reach;
+      const top = source.y - reach;
       controls = [{ x: right, y: start.y }, { x: right, y: top }, { x: start.x, y: top }];
     } else {
-      const bottom = source.y + source.height + lane;
-      const left = source.x - lane;
+      const bottom = source.y + source.height + reach;
+      const left = source.x - reach;
       controls = [{ x: start.x, y: bottom }, { x: left, y: bottom }, { x: left, y: start.y }];
     }
   } else if (feedback) {
@@ -225,7 +276,7 @@ export function routeEdge(
     const arrive = { ...end, [mainAxis]: target[mainAxis] - gap,
       [crossAxis]: end[crossAxis] + target[breadth] * (share - 0.5) * 0.6 };
     controls = [leave, { ...leave, [crossAxis]: rail }, { ...arrive, [crossAxis]: rail }, arrive];
-  } else if (parallel.count > 1) {
+  } else if (parallel.count > 1 && (!hasSourceCustom || !hasTargetCustom)) {
     // Distinct ports keep parallel routes identifiable even if their middle detour is shared.
     const share = fraction(parallel) - 0.5;
     const direction = Math.sign(end[mainAxis] - start[mainAxis]) || 1;
@@ -235,38 +286,63 @@ export function routeEdge(
       [mainAxis]: point[mainAxis] + side * (box[depth] / 2 + gap),
       [crossAxis]: point[crossAxis] + box[breadth] * share * 0.8,
     });
-    controls = [port(source, start, direction), ...controls, port(target, end, -direction)];
+    if (!hasSourceCustom) controls = [port(source, start, direction), ...controls];
+    if (!hasTargetCustom) controls = [...controls, port(target, end, -direction)];
   }
 
-  const loop = edge.source === edge.target;
+  if (!loop && !feedback) {
+    const barLead = Math.min(20, Math.max(clearance + 6, settings.layerSpacing * 0.25));
+    if (hasSourceBarSlot) {
+      controls = [barSlotGuide(source, controls[0] ?? end, hints!.source!.barSlot!, barLead), ...controls];
+    }
+    if (hasTargetBarSlot) {
+      controls = [...controls, barSlotGuide(target, controls.at(-1) ?? start, hints!.target!.barSlot!, barLead)];
+    }
+    if (hints?.source?.boundaryNormal) {
+      controls = [boundaryNormalGuide(source, hints.source.boundaryNormal, clearance), ...controls];
+    }
+    if (hints?.target?.boundaryNormal) {
+      controls = [...controls, boundaryNormalGuide(target, hints.target.boundaryNormal, clearance)];
+    }
+  }
+
   const availableGuides = controls.filter((point) => obstacles.every((box) => !inside(point, box)));
   const natural = connectGuides([start, ...availableGuides, end], obstacles, blockers);
   if (natural) {
     const waypoints = simplify(natural);
-    if (staysOutsideTerminals([start, ...waypoints, end], source, target, loop)) return waypoints;
+    if (staysOutsideTerminals([start, ...waypoints, end], source, target, loop, inwardSource, inwardTarget)) {
+      return waypoints;
+    }
   }
 
   // Only the two center-to-port stubs may cross their own endpoint boxes.
   const margin = clearance / 2;
-  const sourceWall = padBox(source, margin);
-  const targetWall = loop ? sourceWall : padBox(target, margin);
-  const walls = loop ? [sourceWall] : [sourceWall, targetWall];
+  const sourceWall = inwardSource ? undefined : padBox(source, margin);
+  const targetWall = loop ? sourceWall : inwardTarget ? undefined : padBox(target, margin);
+  const walls = [sourceWall, targetWall].filter((w): w is LayoutBox => w !== undefined);
   const padded = [...obstacles, ...walls];
   const unpadded = [...blockers, ...walls];
   const guidesOutside = availableGuides.filter((point) => walls.every((box) => !inside(point, box)));
-  const exitObstacles = loop ? obstacles : [...obstacles, targetWall];
-  const entryObstacles = loop ? obstacles : [...obstacles, sourceWall];
+  const exitObstacles = loop ? obstacles : targetWall ? [...obstacles, targetWall] : obstacles;
+  const entryObstacles = loop ? obstacles : sourceWall ? [...obstacles, sourceWall] : obstacles;
   const startDirection = guidesOutside[0] ?? (loop ? controls[0] : end);
   const endDirection = guidesOutside.at(-1) ?? (loop ? controls.at(-1)! : start);
-  const exit = guidesOutside.length && clear(start, startDirection, exitObstacles) ? startDirection
-    : terminalPort(source, startDirection, clearance, exitObstacles)
-    ?? terminalPort(source, startDirection, clearance, loop ? blockers : [...blockers, targetWall]);
-  const entry = guidesOutside.length && clear(end, endDirection, entryObstacles) ? endDirection
-    : terminalPort(target, endDirection, clearance, entryObstacles)
-    ?? terminalPort(target, endDirection, clearance, loop ? blockers : [...blockers, sourceWall]);
+  const exit = inwardSource
+    ? (guidesOutside[0] ?? start)
+    : guidesOutside.length && clear(start, startDirection, exitObstacles)
+      ? startDirection
+      : terminalPort(source, startDirection, clearance, exitObstacles) ??
+        terminalPort(source, startDirection, clearance, loop || !targetWall ? blockers : [...blockers, targetWall]);
+  const entry = inwardTarget
+    ? (guidesOutside.at(-1) ?? end)
+    : guidesOutside.length && clear(end, endDirection, entryObstacles)
+      ? endDirection
+      : terminalPort(target, endDirection, clearance, entryObstacles) ??
+        terminalPort(target, endDirection, clearance, loop || !sourceWall ? blockers : [...blockers, sourceWall]);
   if (!exit || !entry) throw new Error(`No open endpoint for edge ${edge.id}`);
 
-  const path = connectGuides([exit, ...guidesOutside.filter((point) => point !== exit && point !== entry), entry], padded, unpadded);
+  const middleGuides = guidesOutside.filter((point) => point !== exit && point !== entry);
+  const path = connectGuides([exit, ...middleGuides, entry], padded, unpadded);
   if (!path) throw new Error(`No route between the endpoints of edge ${edge.id}`);
   return simplify([start, ...path, end]);
 }
