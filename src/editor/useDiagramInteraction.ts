@@ -3,10 +3,20 @@
  * through `backend` or ./editorActions; nothing here ever runs a layout.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { Point, StateMachineDocument, VisibleGraph } from '../types/graph';
+import type { LayoutDirection, Point, StateMachineDocument, VisibleGraph } from '../types/graph';
 import { backend } from './backend';
 import type { CanvasHandlers } from './DiagramCanvas';
-import { createState, createTransition, dragNode, insertAt, removeAt, replaceAt } from './editorActions';
+import {
+  createComposite,
+  createTransition,
+  createVertex,
+  dragNode,
+  insertAt,
+  projectWithUml,
+  removeAt,
+  replaceAt,
+  type ElementChoice,
+} from './editorActions';
 import {
   contentBoxes,
   drawEdges,
@@ -19,7 +29,10 @@ import {
 
 export type Mode = 'select' | 'add-state' | 'add-transition';
 
-export type Selection = { type: 'node'; id: string } | { type: 'edge'; id: string; waypoint: number | null };
+export type Selection =
+  | { type: 'node'; id: string }
+  | { type: 'edge'; id: string; waypoint: number | null }
+  | { type: 'region'; id: string };
 
 export interface ContextMenu {
   /** Canvas-relative screen position. */
@@ -32,7 +45,8 @@ export interface ContextMenu {
 // `start` is in client coordinates. Edits are applied to the document captured
 // when the drag began, so intermediate positions leave no trace.
 type Drag = { start: Point; view: Viewport; moved: boolean } & (
-  | { kind: 'pan' }
+  /** A pan that never moves was a click, which selects `clickedRegion`. */
+  | { kind: 'pan'; clickedRegion?: string }
   | { kind: 'node'; id: string; origin: Point; doc: StateMachineDocument }
   | { kind: 'region-circle'; id: string; origin: Point; doc: StateMachineDocument }
   | { kind: 'waypoint'; edgeId: string; index: number; waypoints: Point[]; doc: StateMachineDocument }
@@ -45,6 +59,7 @@ export function useDiagramInteraction(
   doc: StateMachineDocument | null,
   setDoc: (doc: StateMachineDocument) => void,
   notify: (message: string) => void,
+  direction: LayoutDirection = 'LR',
 ) {
   const svgRef = useRef<SVGSVGElement>(null);
   const drag = useRef<Drag | null>(null);
@@ -55,7 +70,8 @@ export function useDiagramInteraction(
   const [pendingSource, setPendingSource] = useState<string | null>(null);
   const [selection, setSelection] = useState<Selection | null>(null);
   const [menu, setMenu] = useState<ContextMenu | null>(null);
-  const graph = useMemo(() => (doc ? backend.projectVisibleGraph(doc) : EMPTY_GRAPH), [doc]);
+  const [element, setElement] = useState<ElementChoice>('state');
+  const graph = useMemo(() => (doc ? projectWithUml(doc) : EMPTY_GRAPH), [doc]);
 
   const setMode = useCallback((next: Mode) => {
     setModeState(next);
@@ -74,7 +90,7 @@ export function useDiagramInteraction(
   const fitToView = useCallback((target: StateMachineDocument) => {
     const rect = svgRef.current?.getBoundingClientRect();
     if (!rect) return;
-    setViewport(fitViewport(contentBoxes(backend.projectVisibleGraph(target)), rect.width, rect.height));
+    setViewport(fitViewport(contentBoxes(projectWithUml(target)), rect.width, rect.height));
   }, []);
 
   const deleteWaypoint = useCallback(
@@ -122,6 +138,10 @@ export function useDiagramInteraction(
     };
     const finish = (event: PointerEvent) => {
       apply(event);
+      const done = drag.current;
+      if (done?.kind === 'pan' && !done.moved && done.clickedRegion) {
+        setSelection({ type: 'region', id: done.clickedRegion });
+      }
       drag.current = null;
       if (draggingDocRef.current) {
         draggingDocRef.current = false;
@@ -147,7 +167,15 @@ export function useDiagramInteraction(
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.target instanceof HTMLSelectElement || event.target instanceof HTMLInputElement) return;
+      // Keys typed into a form belong to the form.
+      const target = event.target;
+      if (
+        target instanceof HTMLSelectElement ||
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement
+      ) {
+        return;
+      }
       if (event.key === 'Escape') {
         reset();
       } else if (
@@ -194,9 +222,10 @@ export function useDiagramInteraction(
       if (event.button !== 0) return;
       setMenu(null);
       if (mode === 'add-state' && doc) {
-        const created = createState(doc, screenToWorld(viewport, canvasPoint(event)));
+        const at = screenToWorld(viewport, canvasPoint(event));
+        const created = element === 'composite' ? createComposite(doc, at) : createVertex(doc, at, element, direction);
         setDoc(created.doc);
-        setSelection({ type: 'node', id: created.id });
+        setSelection({ type: element === 'composite' ? 'region' : 'node', id: created.id });
         setMode('select');
         return;
       }
@@ -212,7 +241,23 @@ export function useDiagramInteraction(
     onRegionContextMenu(event, regionId) {
       event.preventDefault();
       event.stopPropagation();
-      setMenu({ ...canvasPoint(event), regionId, collapse: true });
+      // A parallel region is not collapsed on its own: its composite state is.
+      const region = doc?.regions.find((item) => item.id === regionId);
+      const target = region?.role === 'orthogonal-region' ? (region.parentId ?? regionId) : regionId;
+      setMenu({ ...canvasPoint(event), regionId: target, collapse: true });
+    },
+
+    onRegionPointerDown(event, regionId) {
+      if (event.button !== 0) return;
+      // In the "add" modes the click falls through to the canvas.
+      if (mode !== 'select') {
+        if (mode === 'add-transition') notify('目前連線只能接在狀態上，請點區域裡的節點。');
+        return;
+      }
+      event.stopPropagation();
+      setMenu(null);
+      setSelection(null);
+      drag.current = { kind: 'pan', clickedRegion: regionId, ...dragStart(event) };
     },
 
     onNodePointerDown(event, node) {
@@ -291,11 +336,15 @@ export function useDiagramInteraction(
     },
   };
 
-  const runMenuAction = () => {
-    if (!doc || !menu) return;
-    setDoc(backend.toggleRegionCollapse(doc, menu.regionId, menu.collapse));
+  const toggleCollapse = (regionId: string, collapsed: boolean) => {
+    if (!doc) return;
+    setDoc(backend.toggleRegionCollapse(doc, regionId, collapsed));
     setSelection(null);
     setMode('select');
+  };
+
+  const runMenuAction = () => {
+    if (menu) toggleCollapse(menu.regionId, menu.collapse);
   };
 
   return {
@@ -305,9 +354,13 @@ export function useDiagramInteraction(
     isDragging,
     mode,
     setMode,
+    element,
+    setElement,
     pendingSource,
     selection,
+    setSelection,
     menu,
+    toggleCollapse,
     runMenuAction,
     handlers,
     fitToView,

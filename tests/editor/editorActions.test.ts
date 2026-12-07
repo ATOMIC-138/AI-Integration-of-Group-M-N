@@ -1,6 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import { backend } from '../../src/editor/backend';
-import { createState, createTransition, dragNode, insertAt, removeAt, replaceAt } from '../../src/editor/editorActions';
+import {
+  addOrthogonalRegion,
+  createComposite,
+  createState,
+  createTransition,
+  createVertex,
+  dragNode,
+  insertAt,
+  projectWithUml,
+  removeAt,
+  replaceAt,
+  updateEdge,
+  updateNode,
+  updateRegion,
+} from '../../src/editor/editorActions';
 import { boxCenter } from '../../src/editor/geometry';
 import type { StateMachineDocument } from '../../src/types/graph';
 import { sampleDoc } from './sampleDoc';
@@ -86,5 +100,131 @@ describe('waypoint lists', () => {
     expect(replaceAt(points, 0, added)).toEqual([added, points[1]]);
     expect(removeAt(points, 0)).toEqual([points[1]]);
     expect(points).toHaveLength(2);
+  });
+});
+
+describe('createVertex', () => {
+  const at = { x: 60, y: 300 };
+
+  it('places every UML vertex kind with its symbol size, centered on the click', () => {
+    const kinds = ['initial', 'choice', 'junction', 'shallowHistory', 'deepHistory', 'terminate'] as const;
+    for (const kind of kinds) {
+      const { doc, id } = createVertex(sampleDoc(), at, kind);
+      const added = node(doc, id);
+      expect(added).toMatchObject({ umlKind: 'pseudostate', pseudostateKind: kind, isUserCreated: true });
+      expect(boxCenter(added)).toEqual(at);
+      expect(added.width).toBeLessThanOrEqual(24);
+    }
+    const final = createVertex(sampleDoc(), at, 'final');
+    expect(node(final.doc, final.id).umlKind).toBe('final');
+    const sub = createVertex(sampleDoc(), at, 'submachine');
+    expect(node(sub.doc, sub.id).submachine?.displayName).toBeTruthy();
+  });
+
+  it('turns fork and join bars across the layout direction', () => {
+    const across = createVertex(sampleDoc(), at, 'fork', 'LR');
+    const down = createVertex(sampleDoc(), at, 'join', 'TB');
+    expect(node(across.doc, across.id).height).toBeGreaterThan(node(across.doc, across.id).width);
+    expect(node(down.doc, down.id).width).toBeGreaterThan(node(down.doc, down.id).height);
+  });
+
+  it('puts an entry point on the nearest composite border without growing the composite', () => {
+    const before = sampleDoc(); // 'work' spans x 200..580, y 40..190
+    const { doc, id } = createVertex(before, { x: 190, y: 120 }, 'entryPoint');
+    expect(node(doc, id).regionId).toBe('work');
+    expect(boxCenter(node(doc, id))).toEqual({ x: 200, y: 120 });
+    expect(doc.regions).toEqual(before.regions);
+  });
+});
+
+describe('dragging a connection point', () => {
+  it('slides it along the border instead of leaving the composite', () => {
+    const { doc, id } = createVertex(sampleDoc(), { x: 200, y: 120 }, 'exitPoint');
+    const dragged = dragNode(doc, id, 391, 400);
+    expect(boxCenter(node(dragged, id))).toEqual({ x: 400, y: 190 });
+    expect(dragged.regions).toEqual(doc.regions);
+  });
+
+  it('stays on its side of the border when the composite grows around another state', () => {
+    const { doc, id } = createVertex(sampleDoc(), { x: 580, y: 120 }, 'exitPoint');
+    const dragged = dragNode(doc, 'save', 600, 100);
+    const added = createState(doc, { x: 560, y: 120 }).doc;
+    for (const grown of [dragged, added]) {
+      const [region] = grown.regions;
+      expect(region.x + region.width).toBeGreaterThan(580);
+      expect(boxCenter(node(grown, id))).toEqual({ x: region.x + region.width, y: 120 });
+    }
+  });
+});
+
+describe('composite states and parallel regions', () => {
+  it('creates a composite and enlarges the region it was dropped into', () => {
+    const { doc, id } = createComposite(sampleDoc(), { x: 390, y: 115 });
+    const composite = doc.regions.find((region) => region.id === id)!;
+    const parent = doc.regions.find((region) => region.id === 'work')!;
+    expect(composite).toMatchObject({ role: 'composite', parentId: 'work', collapsed: false });
+    expect(parent.x).toBeLessThan(composite.x);
+    expect(parent.x + parent.width).toBeGreaterThan(composite.x + composite.width);
+  });
+
+  it('splits the content into a first region and adds a second under a separator', () => {
+    const { doc, id } = addOrthogonalRegion(sampleDoc(), 'work');
+    const parts = doc.regions.filter((region) => region.role === 'orthogonal-region');
+    expect(parts).toHaveLength(2);
+    expect(node(doc, 'load').regionId).toBe(parts[0].id);
+    const second = doc.regions.find((region) => region.id === id)!;
+    expect(second.y).toBe(parts[0].y + parts[0].height);
+    expect(second.separatorSegments?.every(([a, b]) => a.y === second.y && b.y === second.y)).toBe(true);
+    // Named, so the line is broken in the middle.
+    expect(second.separatorSegments).toHaveLength(2);
+    expect(addOrthogonalRegion(doc, 'work').doc.regions.filter((r) => r.role === 'orthogonal-region')).toHaveLength(3);
+  });
+
+  it('refuses to split a parallel region itself', () => {
+    const { doc, id } = addOrthogonalRegion(sampleDoc(), 'work');
+    expect(() => addOrthogonalRegion(doc, id)).toThrow();
+  });
+
+  it('grows a composite upwards when its header needs room', () => {
+    const before = sampleDoc().regions[0];
+    const after = updateRegion(sampleDoc(), 'work', { role: 'composite', behaviors: { entry: ['a', 'b'] } }).regions[0];
+    expect(after.y).toBeLessThan(before.y);
+    expect(after.y + after.height).toBe(before.y + before.height);
+  });
+});
+
+describe('editing properties', () => {
+  it('grows a state around its centre to fit new content, and drops cleared properties', () => {
+    const before = sampleDoc();
+    const filled = updateNode(before, 'idle', { behaviors: { entry: ['one', 'two', 'three'] } });
+    expect(node(filled, 'idle').height).toBeGreaterThan(50);
+    expect(boxCenter(node(filled, 'idle'))).toEqual(boxCenter(node(before, 'idle')));
+    expect(node(filled, 'load')).toEqual(node(before, 'load'));
+    expect('behaviors' in node(updateNode(filled, 'idle', { behaviors: undefined }), 'idle')).toBe(false);
+  });
+
+  it('resizes when a state turns into a symbol and back', () => {
+    const choice = updateNode(sampleDoc(), 'idle', { umlKind: 'pseudostate', pseudostateKind: 'choice' });
+    expect(node(choice, 'idle')).toMatchObject({ width: 24, height: 24 });
+    const state = updateNode(choice, 'idle', { umlKind: 'state', pseudostateKind: undefined });
+    expect(node(state, 'idle')).toMatchObject({ width: 120, height: 50 });
+  });
+
+  it('replaces imported transition wording once a part is edited', () => {
+    const doc = sampleDoc();
+    doc.edges[0].sourceText = 'when ready';
+    expect(edge(updateEdge(doc, 'enter', { label: 'x' }), 'enter').sourceText).toBe('when ready');
+    const edited = edge(updateEdge(doc, 'enter', { guard: 'ok' }), 'enter');
+    expect(edited.guard).toBe('ok');
+    expect('sourceText' in edited).toBe(false);
+  });
+});
+
+describe('projectWithUml', () => {
+  it('shows UML properties on the visible graph', () => {
+    const { doc, id } = createVertex(sampleDoc(), { x: 60, y: 300 }, 'choice');
+    const graph = projectWithUml(updateEdge(doc, 'enter', { triggers: ['go'] }));
+    expect(graph.nodes.find((item) => item.id === id)).toMatchObject({ pseudostateKind: 'choice' });
+    expect(graph.edges.find((item) => item.id === 'enter')?.triggers).toEqual(['go']);
   });
 });

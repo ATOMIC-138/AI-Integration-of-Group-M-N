@@ -139,75 +139,31 @@ button:disabled {
   cursor: crosshair;
 }
 
-.region rect {
-  fill: rgba(99, 102, 241, 0.05);
-  stroke: #6366f1;
-  stroke-width: 1.5;
-}
-
-.region text {
-  fill: #4338ca;
-  font-size: 13px;
-  font-weight: 600;
-}
+/* UmlShapes.tsx draws the diagram with SVG attributes, so exported files keep
+   their look. The rules below only add editor states on top of it. */
 
 .node {
   cursor: move;
 }
 
-.node rect,
-.node circle {
-  fill: #ffffff;
-  stroke: #374151;
-  stroke-width: 1.5;
-}
-
-.node.collapsed circle {
-  fill: #eef2ff;
-  stroke: #4338ca;
-}
-
-.node.user-created rect {
+.node.user-created .surface {
   fill: #fefce8;
 }
 
-.node.selected rect,
-.node.selected circle,
-.node.pending rect {
+.node.selected .shape,
+.node.pending .shape,
+.region.selected .shape {
   stroke: #2563eb;
   stroke-width: 3;
 }
 
-.node text {
-  fill: #111827;
-  font-size: 13px;
-  text-anchor: middle;
-  dominant-baseline: central;
-  pointer-events: none;
-}
-
-.node text.expand-icon {
-  fill: #4338ca;
-  font-size: 16px;
-}
-
-.edge {
-  cursor: pointer;
-}
-
-.edge-line {
-  fill: none;
-  stroke: #6b7280;
+.region.orthogonal-region.selected .shape {
   stroke-width: 1.5;
 }
 
-.edge-hit {
-  fill: none;
-  stroke: transparent;
-}
-
-.edge.redirected .edge-line {
-  stroke: #6366f1;
+.edge,
+.edge-label {
+  cursor: pointer;
 }
 
 .edge.selected .edge-line {
@@ -215,11 +171,7 @@ button:disabled {
   stroke-width: 2.5;
 }
 
-#arrow path {
-  fill: #6b7280;
-}
-
-#arrow-selected path {
+.edge-label.selected text {
   fill: #2563eb;
 }
 
@@ -237,12 +189,82 @@ button:disabled {
 
 /* Metrics and status */
 
-.metrics-panel {
-  width: 280px;
+.workspace {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.side-panel {
+  width: 300px;
   overflow-y: auto;
-  padding: 0.5rem 1rem;
   border-left: 1px solid #e5e7eb;
   font-size: 0.85rem;
+}
+
+.inspector {
+  padding: 0.5rem 1rem;
+  border-bottom: 1px solid #e5e7eb;
+}
+
+.inspector h2 {
+  margin: 0.25rem 0 0.4rem;
+  font-size: 0.9rem;
+}
+
+.inspector fieldset {
+  margin: 0.5rem 0 0;
+  padding: 0.25rem 0.5rem 0.5rem;
+  border: 1px solid #e5e7eb;
+  border-radius: 6px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  margin-top: 0.35rem;
+}
+
+.field input,
+.field select,
+.field textarea {
+  width: 100%;
+  font: inherit;
+  padding: 0.25rem 0.4rem;
+  border: 1px solid #d1d5db;
+  border-radius: 6px;
+}
+
+.field textarea {
+  resize: vertical;
+}
+
+.field-check {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin-top: 0.35rem;
+}
+
+.internal-transition {
+  margin-bottom: 0.5rem;
+  padding-bottom: 0.5rem;
+  border-bottom: 1px dashed #e5e7eb;
+}
+
+.inspector button {
+  margin-top: 0.35rem;
+}
+
+.inspector-actions {
+  display: flex;
+  gap: 0.35rem;
+}
+
+.metrics-panel {
+  padding: 0.5rem 1rem;
 }
 
 .metrics-panel h2 {

@@ -2,7 +2,7 @@
  * Opening documents. This is where "new input is laid out once, saved files are
  * never re-laid out" is decided.
  */
-import type { ExternalGraphInput, LayoutComparison, StateMachineDocument } from '../types/graph';
+import type { ExternalGraphInput, LayoutComparison, LayoutOptions, StateMachineDocument } from '../types/graph';
 import { backend } from './backend';
 
 export interface OpenedDocument {
@@ -14,9 +14,9 @@ export interface OpenedDocument {
 }
 
 /** Runs the layout engine: only for new external input or an explicit Auto Layout. */
-export function runAutoLayout(doc: StateMachineDocument): OpenedDocument {
-  const baseline = backend.computeBaselineLayout(doc).document;
-  const optimized = backend.computeLayout(doc).document;
+export function runAutoLayout(doc: StateMachineDocument, options?: LayoutOptions): OpenedDocument {
+  const baseline = backend.computeBaselineLayout(doc, options).document;
+  const optimized = backend.computeLayout(doc, options).document;
   return { doc: optimized, comparison: backend.compareLayouts(baseline, optimized) };
 }
 
@@ -25,13 +25,13 @@ function isSavedDocument(raw: string | ExternalGraphInput): boolean {
   try {
     const data: { schemaVersion?: unknown; layoutApplied?: unknown } | null =
       typeof raw === 'string' ? JSON.parse(raw) : raw;
-    return data?.schemaVersion === '1.0' && data.layoutApplied === true;
+    return (data?.schemaVersion === '1.0' || data?.schemaVersion === '1.1') && data.layoutApplied === true;
   } catch {
     return false; // not JSON: let the import report it
   }
 }
 
-export function openExternalGraph(raw: string | ExternalGraphInput): OpenedDocument {
+export function openExternalGraph(raw: string | ExternalGraphInput, options?: LayoutOptions): OpenedDocument {
   // Laying a saved file out again would lose its positions and collapsed state.
   if (isSavedDocument(raw)) {
     return {
@@ -41,7 +41,7 @@ export function openExternalGraph(raw: string | ExternalGraphInput): OpenedDocum
     };
   }
   const imported = backend.importExternalGraph(raw);
-  return imported.layoutApplied ? { doc: imported, comparison: null } : runAutoLayout(imported);
+  return imported.layoutApplied ? { doc: imported, comparison: null } : runAutoLayout(imported, options);
 }
 
 export function openSavedDocument(raw: string): OpenedDocument {
