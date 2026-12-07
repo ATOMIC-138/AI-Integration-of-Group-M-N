@@ -366,6 +366,19 @@ describe('UML-aware hierarchical layout', () => {
       expectInsideBox(operating, monitorRegion);
       expectInsideBox(controlRegion, control);
 
+      for (const orthId of ['calibration-region', 'monitor-region']) {
+        const orth = regMap.get(orthId)!;
+        const orthLabelBox = computeRegionLabelBox(orth);
+        if (orthLabelBox) {
+          for (const node of result.nodes) {
+            expect(boxesOverlap(orthLabelBox, node)).toBe(false);
+          }
+          if (orthId === 'monitor-region') {
+            expect(boxesOverlap(orthLabelBox, control)).toBe(false);
+          }
+        }
+      }
+
       // Composite-endpoint edges render full polylines via drawEdges.
       const drawn = drawEdges(toVisibleGraph(result));
       for (const edgeId of ['begin', 'finish', 'control-begin', 'control-done']) {
@@ -580,6 +593,130 @@ describe('UML-aware hierarchical layout', () => {
     expectInsideBox(comp, labelBox);
     for (const node of result.nodes) {
       expect(boxesOverlap(labelBox, node)).toBe(false);
+    }
+  });
+
+  it('reserves horizontal room around vertical orthogonal region labels in TB layout without overlapping states', () => {
+    const doc = makeDoc(
+      [
+        makeNode('s1', 'r1', { umlKind: 'state', label: 'PrimaryState' }),
+        makeNode('s2', 'r2', { umlKind: 'state', label: 'SecondaryState' }),
+        makeNode('s3', 'r3', { umlKind: 'state', label: 'TertiaryState' }),
+      ],
+      [
+        makeEdge('e1', 's1', 's1', { triggers: ['tick'] }),
+        makeEdge('e2', 's2', 's2', { triggers: ['poll'] }),
+      ],
+      [
+        makeRegion('comp', null, { label: 'System', role: 'composite' }),
+        makeRegion('r1', 'comp', { role: 'orthogonal-region' }),
+        makeRegion('r2', 'comp', { label: 'Monitoring', role: 'orthogonal-region' }),
+        makeRegion('r3', 'comp', { label: 'Calibration', role: 'orthogonal-region' }),
+      ],
+    );
+
+    const { document: result } = computeLayout(doc, { direction: 'TB' });
+    expectNoNodeOverlaps(result.nodes);
+    const regMap = new Map(result.regions.map((r) => [r.id, r]));
+    const r2 = regMap.get('r2')!;
+    const r3 = regMap.get('r3')!;
+    expect(r2.separatorSegments).toHaveLength(2);
+    expect(r3.separatorSegments).toHaveLength(2);
+
+    const label2 = computeRegionLabelBox(r2)!;
+    const label3 = computeRegionLabelBox(r3)!;
+    expect(label2).not.toBeNull();
+    expect(label3).not.toBeNull();
+    expect(boxesOverlap(label2, label3)).toBe(false);
+
+    for (const orthLabel of [label2, label3]) {
+      for (const node of result.nodes) {
+        expect(boxesOverlap(orthLabel, node)).toBe(false);
+      }
+    }
+  });
+
+  it('keeps entryPoint and exitPoint internal transition labels inside their composite while leaving external labels unconstrained', () => {
+    const baseComp = makeRegion('comp', null, { label: 'Controller', role: 'composite' });
+    const doc = makeDoc(
+      [
+        makeNode('start', null, { umlKind: 'pseudostate', pseudostateKind: 'initial' }),
+        makeNode('ep', 'comp', { umlKind: 'pseudostate', pseudostateKind: 'entryPoint' }),
+        makeNode('s', 'comp', { umlKind: 'state', label: 'Working State Execution Phase' }),
+        makeNode('xp', 'comp', { umlKind: 'pseudostate', pseudostateKind: 'exitPoint' }),
+        makeNode('done', null, { umlKind: 'final' }),
+      ],
+      [
+        makeEdge('ext_in', 'start', 'ep', { label: 'enter' }),
+        makeEdge('int_in', 'ep', 's', {
+          triggers: ['initialize'],
+          guard: 'ready && valid',
+          effect: 'setup()',
+        }),
+        makeEdge('int_out', 's', 'xp', {
+          triggers: ['complete'],
+          guard: 'flushed',
+          effect: 'teardown()',
+        }),
+        makeEdge('ext_out', 'xp', 'done'),
+      ],
+      [baseComp],
+    );
+
+    const { document: result } = computeLayout(doc, { direction: 'TB' });
+    const comp = result.regions[0];
+    const compLabel = computeRegionLabelBox(comp);
+    const drawn = drawEdges(toVisibleGraph(result));
+    const boxById = new Map(drawn.map((d) => [d.edge.id, d.labelBox]));
+
+    for (const internalId of ['int_in', 'int_out']) {
+      const box = boxById.get(internalId)!;
+      expect(box).toBeDefined();
+      expect(comp.width).toBeGreaterThan(box.width);
+      expectInsideBox(comp, box);
+      if (compLabel) expect(boxesOverlap(box, compLabel)).toBe(false);
+      for (const node of result.nodes) {
+        expect(boxesOverlap(box, node)).toBe(false);
+      }
+    }
+
+    const extBox = boxById.get('ext_in')!;
+    expect(extBox).toBeDefined();
+    expect(boxesOverlap(comp, extBox)).toBe(false);
+    for (const node of result.nodes) {
+      expect(boxesOverlap(extBox, node)).toBe(false);
+    }
+
+    // Headered composite variant: internal port transition stays below header and inside composite.
+    const headerComp = makeRegion('comp', null, {
+      label: 'HeaderedController',
+      role: 'composite',
+      behaviors: { entry: ['init()'] },
+    });
+    const headerDoc = makeDoc(
+      [
+        makeNode('ep', 'comp', { umlKind: 'pseudostate', pseudostateKind: 'entryPoint' }),
+        makeNode('s', 'comp', { umlKind: 'state', label: 'Active Processing Execution State' }),
+      ],
+      [
+        makeEdge('int_in', 'ep', 's', {
+          triggers: ['boot'],
+          guard: 'healthy',
+          effect: 'arm()',
+        }),
+      ],
+      [headerComp],
+    );
+    const { document: headerResult } = computeLayout(headerDoc, { direction: 'TB' });
+    const headerOut = headerResult.regions[0];
+    const headerH = computeCompositeHeaderHeight(headerComp);
+    const headerBox = drawEdges(toVisibleGraph(headerResult))[0].labelBox!;
+    expect(headerBox).toBeDefined();
+    expect(headerOut.width).toBeGreaterThan(headerBox.width);
+    expectInsideBox(headerOut, headerBox);
+    expect(headerBox.y).toBeGreaterThanOrEqual(headerOut.y + headerH - 1e-6);
+    for (const node of headerResult.nodes) {
+      expect(boxesOverlap(headerBox, node)).toBe(false);
     }
   });
 });

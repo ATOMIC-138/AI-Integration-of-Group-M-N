@@ -225,6 +225,19 @@ export function layoutHierarchy(doc: StateMachineDocument, settings: LayoutSetti
     return Boolean(endpointSemanticChains.get(endpointId)?.includes(regionId));
   };
 
+  const classifyBoundaryPorts = (edge: TransitionEdge) => {
+    const srcOwner = boundaryPortOwner.get(edge.source);
+    const tgtOwner = boundaryPortOwner.get(edge.target);
+    const notSelf = edge.source !== edge.target;
+    const srcInternal = Boolean(
+      srcOwner && notSelf && (edge.target === srcOwner || isInsideRegion(edge.target, srcOwner)),
+    );
+    const tgtInternal = Boolean(
+      tgtOwner && notSelf && (edge.source === tgtOwner || isInsideRegion(edge.source, tgtOwner)),
+    );
+    return { srcOwner, tgtOwner, srcInternal, tgtInternal };
+  };
+
   const edgeScopes = new Map<string, Scope>();
   const parallels = new Map<string, string[]>();
   const pairKey = (edge: TransitionEdge) => JSON.stringify([edge.source, edge.target]);
@@ -233,10 +246,7 @@ export function layoutHierarchy(doc: StateMachineDocument, settings: LayoutSetti
     const tgtLayout = endpointLayoutChains.get(edge.target);
     if (!srcLayout || !tgtLayout) continue;
 
-    const srcOwner = boundaryPortOwner.get(edge.source);
-    const tgtOwner = boundaryPortOwner.get(edge.target);
-    const srcInternal = Boolean(srcOwner && (edge.target === srcOwner || isInsideRegion(edge.target, srcOwner)));
-    const tgtInternal = Boolean(tgtOwner && (edge.source === tgtOwner || isInsideRegion(edge.source, tgtOwner)));
+    const { srcOwner, tgtOwner, srcInternal, tgtInternal } = classifyBoundaryPorts(edge);
 
     if (srcInternal || tgtInternal) {
       const srcPortScope = srcOwner
@@ -328,7 +338,12 @@ export function layoutHierarchy(doc: StateMachineDocument, settings: LayoutSetti
         const sidePad = Math.min(regionPadding, 16);
         const horizontal = settings.direction === 'LR';
 
-        const orthDims = orthChildren.map((orth) => {
+        const sepLabelHalf = (orth: RegionNode): number => {
+          if (orth.anonymous || !orth.label?.trim()) return 0;
+          return Math.ceil(computeLabelSize(orth.label, 11).width / 2) + 8;
+        };
+
+        const orthDims = orthChildren.map((orth, index) => {
           arrange(orth.id);
           const inner = layouts.get(orth.id)!;
           const orthPad = Math.min(regionPadding, 20);
@@ -339,7 +354,12 @@ export function layoutHierarchy(doc: StateMachineDocument, settings: LayoutSetti
                   Math.min(5, orthPad / 2),
               )
             : orthPad;
-          const orthInset = horizontal ? { x: orthPad, y: orthCrossPad } : { x: orthCrossPad, y: orthPad };
+          const leftSepMargin = !horizontal && index > 0 ? sepLabelHalf(orth) : 0;
+          const rightSepMargin =
+            !horizontal && index + 1 < orthChildren.length ? sepLabelHalf(orthChildren[index + 1]) : 0;
+          const leftInset = horizontal ? orthPad : Math.max(orthCrossPad, leftSepMargin);
+          const rightInset = horizontal ? orthPad : Math.max(orthCrossPad, rightSepMargin);
+          const orthInset = horizontal ? { x: orthPad, y: orthCrossPad } : { x: leftInset, y: orthPad };
           insets.set(orth.id, orthInset);
 
           const portInfo = portsByDirectRegion.get(orth.id) ?? { entryCount: 0, exitCount: 0 };
@@ -353,7 +373,7 @@ export function layoutHierarchy(doc: StateMachineDocument, settings: LayoutSetti
             width: Math.max(
               120,
               orthLabelW,
-              Math.max(1, inner.width) + 2 * orthInset.x,
+              Math.max(1, inner.width) + (horizontal ? 2 * orthInset.x : leftInset + rightInset),
               horizontal ? 0 : portSpan,
             ),
             height: Math.max(
@@ -907,16 +927,19 @@ export function layoutHierarchy(doc: StateMachineDocument, settings: LayoutSetti
     const drawnPoints = [start, ...path, end];
 
     const scope = edgeScopes.get(edge.id);
+    const { srcOwner, tgtOwner, srcInternal, tgtInternal } = classifyBoundaryPorts(edge);
+    const touchesBoundaryPort = Boolean(srcOwner || tgtOwner);
+    const isSelfLoopOnBoundary =
+      edge.source === edge.target && (regions.has(edge.source) || touchesBoundaryPort);
+
     let container: LayoutBox | undefined;
-    if (
-      scope !== undefined &&
-      scope !== null &&
-      !regions.has(edge.source) &&
-      !regions.has(edge.target) &&
-      !boundaryPortOwner.has(edge.source) &&
-      !boundaryPortOwner.has(edge.target)
-    ) {
-      const ownerComp = findOwnerComposite(scope);
+    if (scope !== undefined && scope !== null && !isSelfLoopOnBoundary) {
+      const portInternal = srcInternal || tgtInternal;
+      const ownerComp = portInternal
+        ? findOwnerComposite(scope) ?? regions.get(srcInternal ? srcOwner! : tgtOwner!) ?? null
+        : !touchesBoundaryPort || (scope !== srcOwner && scope !== tgtOwner)
+          ? findOwnerComposite(scope)
+          : null;
       if (ownerComp) {
         const compAbs = absolute.get(regionKey(ownerComp.id));
         const headerH = compositeHeaderHeights.get(ownerComp.id) ?? 0;
