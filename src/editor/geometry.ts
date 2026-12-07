@@ -1,5 +1,12 @@
 /** Pure drawing geometry: no React, no document mutation. */
-import type { Point, VisibleEdge, VisibleGraph, VisibleNode } from '../types/graph';
+import type { Point, VisibleEdge, VisibleGraph, VisibleNode, VisibleRegion } from '../types/graph';
+import {
+  clampPointToBarOutline,
+  clipToUmlOutline,
+  computeEdgeLabelBox,
+  formatTransitionLabel,
+  type ClipShape,
+} from './umlGeometry';
 
 /** screen = world * scale + (x, y) */
 export interface Viewport {
@@ -21,9 +28,12 @@ export interface DrawnEdge {
   waypoints: Point[];
   /** Full polyline: source outline, bends, target outline. */
   points: Point[];
+  /** Formatted multiline transition label lines (omitted when label is empty). */
+  labelLines?: string[];
+  /** World-space bounding box of the white-backed transition label. */
+  labelBox?: Box;
 }
 
-const MIN_SCALE = 0.2;
 const MIN_FIT_SCALE = 0.02;
 const MAX_SCALE = 4;
 const SELF_LOOP_HEIGHT = 36;
@@ -45,7 +55,7 @@ export function screenToWorld(view: Viewport, point: Point): Point {
 
 /** Zoom while the world point under `anchor` (screen coordinates) stays put. */
 export function zoomAt(view: Viewport, anchor: Point, factor: number): Viewport {
-  const minScale = Math.min(MIN_SCALE, view.scale);
+  const minScale = Math.min(MIN_FIT_SCALE, view.scale);
   const scale = Math.min(MAX_SCALE, Math.max(minScale, view.scale * factor));
   const world = screenToWorld(view, anchor);
   return { scale, x: anchor.x - world.x * scale, y: anchor.y - world.y * scale };
@@ -69,18 +79,41 @@ export function fitViewport(boxes: Box[], width: number, height: number, padding
   };
 }
 
-/** Where the line from the node's center towards `toward` leaves the node's outline. */
-export function clipToOutline(node: VisibleNode, toward: Point): Point {
-  const center = boxCenter(node);
-  const dx = toward.x - center.x;
-  const dy = toward.y - center.y;
-  if (dx === 0 && dy === 0) return center;
-  const ratio =
-    node.kind === 'collapsed-region'
-      ? (node.radius ?? node.width / 2) / Math.hypot(dx, dy)
-      : Math.min(node.width / 2 / Math.abs(dx), node.height / 2 / Math.abs(dy));
-  // ratio >= 1: `toward` is inside the node, so there is no outline to stop at.
-  return ratio >= 1 ? center : { x: center.x + dx * ratio, y: center.y + dy * ratio };
+function toClipShape(target: VisibleNode | VisibleRegion): ClipShape {
+  if ('kind' in target) {
+    return {
+      x: target.x,
+      y: target.y,
+      width: target.width,
+      height: target.height,
+      kind: target.kind,
+      radius: target.radius,
+      umlKind: target.umlKind,
+      pseudostateKind: target.pseudostateKind,
+    };
+  }
+  return {
+    x: target.x,
+    y: target.y,
+    width: target.width,
+    height: target.height,
+    role: target.role,
+    isComposite: target.role !== 'orthogonal-region',
+  };
+}
+
+function isBarNode(target: VisibleNode | VisibleRegion): boolean {
+  return (
+    'kind' in target &&
+    target.kind === 'state' &&
+    target.umlKind === 'pseudostate' &&
+    (target.pseudostateKind === 'fork' || target.pseudostateKind === 'join')
+  );
+}
+
+/** Where the line from the shape's center towards `toward` leaves the shape's drawn outline. */
+export function clipToOutline(target: VisibleNode | VisibleRegion, toward: Point): Point {
+  return clipToUmlOutline(toClipShape(target), toward);
 }
 
 export function selfLoopWaypoints(node: Box): Point[] {
@@ -102,9 +135,11 @@ export function bentMidpoint(a: Point, b: Point, offset: number): Point {
 
 const LANE_SPACING = 28;
 
+type EndpointTarget = VisibleNode | VisibleRegion;
+
 // Collapsing can put several straight edges on the same two shapes, hiding all
 // but one. Give each a bend that is drawn only: the data is left alone.
-function fanOutRedirected(edges: VisibleEdge[], nodes: Map<string, VisibleNode>): Map<string, Point> {
+function fanOutRedirected(edges: VisibleEdge[], endpoints: Map<string, EndpointTarget>): Map<string, Point> {
   const groups = new Map<string, VisibleEdge[]>();
   for (const edge of edges) {
     if (!edge.isRedirected || edge.waypoints.length > 0) continue;
@@ -114,7 +149,7 @@ function fanOutRedirected(edges: VisibleEdge[], nodes: Map<string, VisibleNode>)
   const bends = new Map<string, Point>();
   for (const [key, group] of groups) {
     // Measure from the same end for every edge, whichever way each one points.
-    const [a, b] = (JSON.parse(key) as string[]).map((id) => nodes.get(id));
+    const [a, b] = (JSON.parse(key) as string[]).map((id) => endpoints.get(id));
     if (group.length < 2 || !a || !b) continue;
     group.forEach((edge, i) => {
       const offset = (i - (group.length - 1) / 2) * LANE_SPACING;
@@ -125,26 +160,43 @@ function fanOutRedirected(edges: VisibleEdge[], nodes: Map<string, VisibleNode>)
 }
 
 export function drawEdges(graph: VisibleGraph): DrawnEdge[] {
-  const nodes = new Map(graph.nodes.map((node) => [node.id, node]));
-  const laneBends = fanOutRedirected(graph.edges, nodes);
+  const endpoints = new Map<string, EndpointTarget>();
+  for (const region of graph.regions) endpoints.set(region.id, region);
+  for (const node of graph.nodes) endpoints.set(node.id, node);
+  const laneBends = fanOutRedirected(graph.edges, endpoints);
   return graph.edges.flatMap((edge) => {
-    const source = nodes.get(edge.displaySource);
-    const target = nodes.get(edge.displayTarget);
+    const source = endpoints.get(edge.displaySource);
+    const target = endpoints.get(edge.displayTarget);
     if (!source || !target) return [];
     const waypoints =
       edge.waypoints.length === 0 && source === target ? selfLoopWaypoints(source) : edge.waypoints;
     const laneBend = laneBends.get(edge.id);
     const path = laneBend ? [laneBend] : waypoints;
-    const start = clipToOutline(source, path[0] ?? boxCenter(target));
-    const end = clipToOutline(target, path[path.length - 1] ?? boxCenter(source));
-    return [{ edge, waypoints, points: [start, ...path, end] }];
+    const start =
+      path.length > 0 && isBarNode(source)
+        ? clampPointToBarOutline(source, path[0])
+        : clipToOutline(source, path[0] ?? boxCenter(target));
+    const end =
+      path.length > 0 && isBarNode(target)
+        ? clampPointToBarOutline(target, path[path.length - 1])
+        : clipToOutline(target, path[path.length - 1] ?? boxCenter(source));
+    const points = [start, ...path, end];
+    const labelText = formatTransitionLabel(edge);
+    const labelLayout = labelText ? computeEdgeLabelBox(points, labelText, edge.labelOffset) : null;
+    if (labelLayout) {
+      return [{ edge, waypoints, points, labelLines: labelLayout.lines, labelBox: labelLayout.box }];
+    }
+    return [{ edge, waypoints, points }];
   });
 }
 
-/** Everything "fit to view" has to show: the shapes, and the arrows along the bends they are drawn with. */
+/** Everything "fit to view" has to show: the shapes, arrows along bends, and edge labels. */
 export function contentBoxes(graph: VisibleGraph): Box[] {
-  const arrows = drawEdges(graph).flatMap(({ points }) => points.map(({ x, y }) => ({ x, y, width: 0, height: 0 })));
-  return [...graph.nodes, ...graph.regions, ...arrows];
+  const edgeBoxes = drawEdges(graph).flatMap(({ points, labelBox }) => [
+    ...points.map(({ x, y }) => ({ x, y, width: 0, height: 0 })),
+    ...(labelBox ? [labelBox] : []),
+  ]);
+  return [...graph.nodes, ...graph.regions, ...edgeBoxes];
 }
 
 export function polylinePath(points: Point[]): string {

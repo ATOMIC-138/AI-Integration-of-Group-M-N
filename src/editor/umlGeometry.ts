@@ -645,16 +645,45 @@ export function placeEdgeLabelAvoidingObstacles(
           { x: px - w * 0.25, y: py + offset },
           { x: px - w * 0.75, y: py + offset },
         ];
-        if (container && container.width >= w + 4) {
+        if (container && container.width >= w) {
+          const padX = container.width >= w + 4 ? 2 : 0;
           const clampedX = Math.max(
-            container.x + 2,
-            Math.min(container.x + container.width - w - 2, px - w / 2),
+            container.x + padX,
+            Math.min(container.x + container.width - w - padX, px - w / 2),
           );
           candidates.push(
             { x: clampedX, y: py - h - offset },
             { x: clampedX, y: py + offset },
             { x: clampedX, y: py - h / 2 },
           );
+          if (container.height >= h) {
+            const padY = container.height >= h + 4 ? 2 : 0;
+            const minY = container.y + padY;
+            const maxY = container.y + container.height - h - padY;
+            const clampY = (y: number) => Math.max(minY, Math.min(maxY, y));
+            candidates.push(
+              { x: clampedX, y: clampY(py - h - offset) },
+              { x: clampedX, y: clampY(py + offset) },
+              { x: clampedX, y: clampY(py - h / 2) },
+            );
+            if (offset === clearance) {
+              // Snap neatly above/below nearby obstacles intersecting this horizontal span inside the container.
+              for (const obs of obstacles) {
+                if (obs.x + obs.width <= clampedX + EPSILON || obs.x >= clampedX + w - EPSILON) continue;
+                if (obs.y > py + maxDist + h || obs.y + obs.height < py - maxDist - h) continue;
+                for (const gap of [2, 1]) {
+                  const aboveY = obs.y - h - gap;
+                  if (aboveY >= container.y - EPSILON && aboveY + h <= container.y + container.height + EPSILON) {
+                    candidates.push({ x: clampedX, y: aboveY });
+                  }
+                  const belowY = obs.y + obs.height + gap;
+                  if (belowY >= container.y - EPSILON && belowY + h <= container.y + container.height + EPSILON) {
+                    candidates.push({ x: clampedX, y: belowY });
+                  }
+                }
+              }
+            }
+          }
         }
         for (const origin of candidates) {
           const cand: RectBox = { x: origin.x, y: origin.y, width: w, height: h };
