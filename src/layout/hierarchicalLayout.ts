@@ -9,6 +9,7 @@ import {
   cornerRadius,
   formatCompartmentLines,
   formatTransitionLabel,
+  measureEdgeLabel,
   normalizeNodeSizeForLayout,
   outlineBoxes,
   placeEdgeLabelAvoidingObstacles,
@@ -225,6 +226,19 @@ export function layoutHierarchy(doc: StateMachineDocument, settings: LayoutSetti
     return Boolean(endpointSemanticChains.get(endpointId)?.includes(regionId));
   };
 
+  const classifyBoundaryPorts = (edge: TransitionEdge) => {
+    const srcOwner = boundaryPortOwner.get(edge.source);
+    const tgtOwner = boundaryPortOwner.get(edge.target);
+    const notSelf = edge.source !== edge.target;
+    const srcInternal = Boolean(
+      srcOwner && notSelf && (edge.target === srcOwner || isInsideRegion(edge.target, srcOwner)),
+    );
+    const tgtInternal = Boolean(
+      tgtOwner && notSelf && (edge.source === tgtOwner || isInsideRegion(edge.source, tgtOwner)),
+    );
+    return { srcOwner, tgtOwner, srcInternal, tgtInternal };
+  };
+
   const edgeScopes = new Map<string, Scope>();
   const parallels = new Map<string, string[]>();
   const pairKey = (edge: TransitionEdge) => JSON.stringify([edge.source, edge.target]);
@@ -233,10 +247,7 @@ export function layoutHierarchy(doc: StateMachineDocument, settings: LayoutSetti
     const tgtLayout = endpointLayoutChains.get(edge.target);
     if (!srcLayout || !tgtLayout) continue;
 
-    const srcOwner = boundaryPortOwner.get(edge.source);
-    const tgtOwner = boundaryPortOwner.get(edge.target);
-    const srcInternal = Boolean(srcOwner && (edge.target === srcOwner || isInsideRegion(edge.target, srcOwner)));
-    const tgtInternal = Boolean(tgtOwner && (edge.source === tgtOwner || isInsideRegion(edge.source, tgtOwner)));
+    const { srcOwner, tgtOwner, srcInternal, tgtInternal } = classifyBoundaryPorts(edge);
 
     if (srcInternal || tgtInternal) {
       const srcPortScope = srcOwner
@@ -308,6 +319,96 @@ export function layoutHierarchy(doc: StateMachineDocument, settings: LayoutSetti
   const orthogonalComposites = new Map<string, OrthogonalCompositePlan>();
   const regionPadding = settings.regionPadding;
 
+  const hasUmlFeatures =
+    doc.nodes.some(
+      (n) =>
+        n.umlKind !== undefined ||
+        n.pseudostateKind !== undefined ||
+        n.behaviors !== undefined ||
+        n.submachine !== undefined ||
+        (n.internalTransitions?.length ?? 0) > 0,
+    ) ||
+    doc.regions.some(
+      (r) => r.role !== undefined || r.behaviors !== undefined || (r.internalTransitions?.length ?? 0) > 0,
+    ) ||
+    doc.edges.some(
+      (e) =>
+        e.triggers !== undefined ||
+        e.guard !== undefined ||
+        e.effect !== undefined ||
+        e.sourceText !== undefined ||
+        e.labelOffset !== undefined ||
+        regions.has(e.source) ||
+        regions.has(e.target),
+    );
+
+  const resolveEdgeContainerOwner = (edge: TransitionEdge): RegionNode | null => {
+    const scope = edgeScopes.get(edge.id);
+    if (scope === undefined || scope === null) return null;
+    const { srcOwner, tgtOwner, srcInternal, tgtInternal } = classifyBoundaryPorts(edge);
+    const touchesBoundaryPort = Boolean(srcOwner || tgtOwner);
+    const isSelfLoopOnBoundary =
+      edge.source === edge.target && (regions.has(edge.source) || touchesBoundaryPort);
+    if (isSelfLoopOnBoundary) return null;
+    const portInternal = srcInternal || tgtInternal;
+    if (portInternal) {
+      return findOwnerComposite(scope) ?? regions.get(srcInternal ? srcOwner! : tgtOwner!) ?? null;
+    }
+    if (!touchesBoundaryPort || (scope !== srcOwner && scope !== tgtOwner)) {
+      return findOwnerComposite(scope);
+    }
+    return null;
+  };
+
+  const regionEdgeLabelMinW = new Map<string, number>();
+  const regionEdgeLabelMinPadY = new Map<string, number>();
+  if (hasUmlFeatures) {
+    for (const edge of doc.edges) {
+      const labelText = formatTransitionLabel(edge);
+      if (!labelText.trim()) continue;
+      const ownerComp = resolveEdgeContainerOwner(edge);
+      if (!ownerComp) continue;
+      const { width: labelW, height: labelH } = measureEdgeLabel(labelText);
+      const neededW = Math.ceil(labelW) + 12;
+      regionEdgeLabelMinW.set(ownerComp.id, Math.max(regionEdgeLabelMinW.get(ownerComp.id) ?? 0, neededW));
+      const scope = edgeScopes.get(edge.id);
+      if (scope !== undefined && scope !== null && scope !== ownerComp.id) {
+        const scopeRegion = regions.get(scope);
+        if (scopeRegion && isOrthogonalRegion(scopeRegion)) {
+          regionEdgeLabelMinW.set(scope, Math.max(regionEdgeLabelMinW.get(scope) ?? 0, neededW));
+        }
+      }
+      if (labelH > 18) {
+        const neededPadY = Math.ceil(labelH) + 14;
+        regionEdgeLabelMinPadY.set(
+          ownerComp.id,
+          Math.max(regionEdgeLabelMinPadY.get(ownerComp.id) ?? 0, neededPadY),
+        );
+      }
+    }
+  }
+
+  const measureInnerLabelOverhang = (inner: ReturnType<typeof layoutLayers>) => {
+    let left = 0;
+    let right = 0;
+    let bottom = 0;
+    for (const [key, box] of inner.boxes) {
+      if (!key.startsWith('node:')) continue;
+      const node = nodeMap.get(key.slice(5));
+      if (!node) continue;
+      const nl = computeNodeLabelBox({ ...node, ...box });
+      if (!nl) continue;
+      left = Math.max(left, -nl.x);
+      right = Math.max(right, nl.x + nl.width - inner.width);
+      bottom = Math.max(bottom, nl.y + nl.height - inner.height);
+    }
+    return {
+      left: Math.ceil(left),
+      right: Math.ceil(right),
+      bottom: Math.ceil(bottom),
+    };
+  };
+
   function arrange(scope: Scope) {
     const level = levels.get(scope)!;
     for (const region of level.children) {
@@ -328,9 +429,19 @@ export function layoutHierarchy(doc: StateMachineDocument, settings: LayoutSetti
         const sidePad = Math.min(regionPadding, 16);
         const horizontal = settings.direction === 'LR';
 
-        const orthDims = orthChildren.map((orth) => {
+        const sepLabelHalfW = (orth: RegionNode): number => {
+          if (orth.anonymous || !orth.label?.trim()) return 0;
+          return Math.ceil(computeLabelSize(orth.label, 11).width / 2) + 8;
+        };
+        const sepLabelHalfH = (orth: RegionNode): number => {
+          if (orth.anonymous || !orth.label?.trim()) return 0;
+          return Math.ceil(computeLabelSize(orth.label, 11).height / 2) + 8;
+        };
+
+        const orthDims = orthChildren.map((orth, index) => {
           arrange(orth.id);
           const inner = layouts.get(orth.id)!;
+          const overhang = measureInnerLabelOverhang(inner);
           const orthPad = Math.min(regionPadding, 20);
           const orthCrossPad = inner.feedback.size
             ? Math.max(
@@ -339,7 +450,17 @@ export function layoutHierarchy(doc: StateMachineDocument, settings: LayoutSetti
                   Math.min(5, orthPad / 2),
               )
             : orthPad;
-          const orthInset = horizontal ? { x: orthPad, y: orthCrossPad } : { x: orthCrossPad, y: orthPad };
+          const leftSepMargin = !horizontal && index > 0 ? sepLabelHalfW(orth) : 0;
+          const rightSepMargin =
+            !horizontal && index + 1 < orthChildren.length ? sepLabelHalfW(orthChildren[index + 1]) : 0;
+          const topSepMargin = horizontal && index > 0 ? sepLabelHalfH(orth) : 0;
+          const bottomSepMargin =
+            horizontal && index + 1 < orthChildren.length ? sepLabelHalfH(orthChildren[index + 1]) : 0;
+          const leftInset = (horizontal ? orthPad : Math.max(orthCrossPad, leftSepMargin)) + overhang.left;
+          const rightInset = (horizontal ? orthPad : Math.max(orthCrossPad, rightSepMargin)) + overhang.right;
+          const topInset = horizontal ? Math.max(orthCrossPad, topSepMargin) : orthPad;
+          const bottomInset = (horizontal ? Math.max(orthCrossPad, bottomSepMargin) : orthPad) + overhang.bottom;
+          const orthInset = { x: leftInset, y: topInset };
           insets.set(orth.id, orthInset);
 
           const portInfo = portsByDirectRegion.get(orth.id) ?? { entryCount: 0, exitCount: 0 };
@@ -347,28 +468,36 @@ export function layoutHierarchy(doc: StateMachineDocument, settings: LayoutSetti
           const portSpan = maxPorts > 0 ? maxPorts * 32 + 24 : 0;
           const orthLabelW =
             !orth.anonymous && orth.label?.trim() ? computeLabelSize(orth.label, 11).width + 36 : 0;
+          const orthLabelH =
+            !horizontal && index > 0 && !orth.anonymous && orth.label?.trim()
+              ? computeLabelSize(orth.label, 11).height + 36
+              : 0;
+          const orthEdgeLabelMinW = regionEdgeLabelMinW.get(orth.id) ?? 0;
 
           return {
             orth,
             width: Math.max(
               120,
               orthLabelW,
-              Math.max(1, inner.width) + 2 * orthInset.x,
+              orthEdgeLabelMinW,
+              Math.max(1, inner.width) + leftInset + rightInset,
               horizontal ? 0 : portSpan,
             ),
             height: Math.max(
               70,
-              Math.max(1, inner.height) + 2 * orthInset.y,
+              orthLabelH,
+              Math.max(1, inner.height) + topInset + bottomInset,
               horizontal ? portSpan : 0,
             ),
           };
         });
 
+        const edgeLabelMinW = regionEdgeLabelMinW.get(region.id) ?? 0;
         const rects = new Map<string, LayoutBox>();
         let compW = 0;
         let compH = 0;
         if (horizontal) {
-          const stackWidth = Math.max(180, titleMinW, behaviorMinW, ...orthDims.map((d) => d.width));
+          const stackWidth = Math.max(180, titleMinW, behaviorMinW, edgeLabelMinW, ...orthDims.map((d) => d.width));
           let cursorY = topGap;
           for (const item of orthDims) {
             rects.set(item.orth.id, { x: sidePad, y: cursorY, width: stackWidth, height: item.height });
@@ -389,7 +518,7 @@ export function layoutHierarchy(doc: StateMachineDocument, settings: LayoutSetti
           const titleW = titleText ? computeLabelSize(titleText, 12).width : 0;
           const tbEntryTitleMinW =
             entryCount > 0 && titleW > 0 ? titleW + 2 * (Math.ceil(entryCount / 2) * 36 + 20) : 0;
-          compW = Math.max(diameter, titleMinW, tbEntryTitleMinW, behaviorMinW, cursorX + sidePad);
+          compW = Math.max(diameter, titleMinW, tbEntryTitleMinW, behaviorMinW, edgeLabelMinW, cursorX + sidePad);
           compH = Math.max(diameter, topGap + stackHeight + sidePad);
           const unifiedHeight = compH - topGap - sidePad;
           for (const box of rects.values()) box.height = unifiedHeight;
@@ -462,8 +591,16 @@ export function layoutHierarchy(doc: StateMachineDocument, settings: LayoutSetti
               Math.min(5, regionPadding / 2),
           )
         : regionPadding;
-      const inset = settings.direction === 'LR' ? { x: regionPadding, y: crossPadding } : { x: crossPadding, y: regionPadding };
-      insets.set(region.id, inset);
+      const overhang = measureInnerLabelOverhang(inner);
+      const edgeLabelMinW = regionEdgeLabelMinW.get(region.id) ?? 0;
+      const edgeLabelMinPadY = regionEdgeLabelMinPadY.get(region.id) ?? 0;
+      const baseInsetX = settings.direction === 'LR' ? regionPadding : crossPadding;
+      const baseInsetY = Math.max(settings.direction === 'LR' ? crossPadding : regionPadding, edgeLabelMinPadY);
+      const insetLeft = baseInsetX + overhang.left;
+      const insetRight = baseInsetX + overhang.right;
+      const insetTop = baseInsetY;
+      const insetBottom = baseInsetY + overhang.bottom;
+      insets.set(region.id, { x: insetLeft, y: insetTop });
 
       const entryCount = portsByDirectRegion.get(region.id)?.entryCount ?? 0;
       const titleText = region.anonymous ? '' : (region.label ?? '');
@@ -475,8 +612,8 @@ export function layoutHierarchy(doc: StateMachineDocument, settings: LayoutSetti
 
       if (headerH === 0) {
         level.sizes.set(regionKey(region.id), {
-          width: Math.max(diameter, tbEntryTitleMinW, Math.max(1, inner.width) + 2 * inset.x),
-          height: Math.max(diameter, Math.max(1, inner.height) + 2 * inset.y),
+          width: Math.max(diameter, tbEntryTitleMinW, edgeLabelMinW, Math.max(1, inner.width) + insetLeft + insetRight),
+          height: Math.max(diameter, Math.max(1, inner.height) + insetTop + insetBottom),
         });
       } else {
         const titleMinW = titleText ? titleW + 32 : 0;
@@ -490,9 +627,10 @@ export function layoutHierarchy(doc: StateMachineDocument, settings: LayoutSetti
             titleMinW,
             tbEntryTitleMinW,
             behaviorMinW,
-            Math.max(1, inner.width) + 2 * inset.x,
+            edgeLabelMinW,
+            Math.max(1, inner.width) + insetLeft + insetRight,
           ),
-          height: Math.max(diameter, Math.max(1, inner.height) + 2 * inset.y + headerH),
+          height: Math.max(diameter, Math.max(1, inner.height) + insetTop + insetBottom + headerH),
         });
       }
     }
@@ -817,29 +955,6 @@ export function layoutHierarchy(doc: StateMachineDocument, settings: LayoutSetti
   }
 
   // Stage 6: Collision-avoiding transition label offsets for UML-enriched graphs.
-  const hasUmlFeatures =
-    doc.nodes.some(
-      (n) =>
-        n.umlKind !== undefined ||
-        n.pseudostateKind !== undefined ||
-        n.behaviors !== undefined ||
-        n.submachine !== undefined ||
-        (n.internalTransitions?.length ?? 0) > 0,
-    ) ||
-    doc.regions.some(
-      (r) => r.role !== undefined || r.behaviors !== undefined || (r.internalTransitions?.length ?? 0) > 0,
-    ) ||
-    doc.edges.some(
-      (e) =>
-        e.triggers !== undefined ||
-        e.guard !== undefined ||
-        e.effect !== undefined ||
-        e.sourceText !== undefined ||
-        e.labelOffset !== undefined ||
-        regions.has(e.source) ||
-        regions.has(e.target),
-    );
-
   const labelObstacles: LayoutBox[] = [];
   if (hasUmlFeatures) {
     for (const node of sizedNodes) {
@@ -906,30 +1021,20 @@ export function layoutHierarchy(doc: StateMachineDocument, settings: LayoutSetti
         : clipToUmlOutline(tgtShape, path[path.length - 1] ?? center(srcBox));
     const drawnPoints = [start, ...path, end];
 
-    const scope = edgeScopes.get(edge.id);
     let container: LayoutBox | undefined;
-    if (
-      scope !== undefined &&
-      scope !== null &&
-      !regions.has(edge.source) &&
-      !regions.has(edge.target) &&
-      !boundaryPortOwner.has(edge.source) &&
-      !boundaryPortOwner.has(edge.target)
-    ) {
-      const ownerComp = findOwnerComposite(scope);
-      if (ownerComp) {
-        const compAbs = absolute.get(regionKey(ownerComp.id));
-        const headerH = compositeHeaderHeights.get(ownerComp.id) ?? 0;
-        if (compAbs) {
-          const insetComp: LayoutBox = {
-            x: compAbs.x + 2,
-            y: compAbs.y + headerH + 2,
-            width: compAbs.width - 4,
-            height: compAbs.height - headerH - 4,
-          };
-          if (insetComp.width >= 20 && insetComp.height >= 20) {
-            container = insetComp;
-          }
+    const ownerComp = resolveEdgeContainerOwner(edge);
+    if (ownerComp) {
+      const compAbs = absolute.get(regionKey(ownerComp.id));
+      const headerH = compositeHeaderHeights.get(ownerComp.id) ?? 0;
+      if (compAbs) {
+        const insetComp: LayoutBox = {
+          x: compAbs.x + 2,
+          y: compAbs.y + headerH + 2,
+          width: compAbs.width - 4,
+          height: compAbs.height - headerH - 4,
+        };
+        if (insetComp.width >= 20 && insetComp.height >= 20) {
+          container = insetComp;
         }
       }
     }

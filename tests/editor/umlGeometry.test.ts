@@ -389,4 +389,43 @@ describe('umlGeometry edge label layout and collision avoidance', () => {
     expect(placed.y).toBeGreaterThanOrEqual(container.y);
     expect(placed.y + placed.height).toBeLessThanOrEqual(container.y + container.height);
   });
+
+  it('places an edge label inside a tight container channel between title and inner state obstacles', () => {
+    const label = 'initialize [ready && valid] / setup()';
+    const { width: w, height: h } = computeEdgeLabelBox(
+      [
+        { x: 0, y: 0 },
+        { x: 0, y: 50 },
+      ],
+      label,
+    )!.box;
+    // Container inset leaving only 2px horizontal slack and a 22px vertical channel between obstacles.
+    const container = { x: 2, y: 2, width: w + 2, height: 116 };
+    const pts = [
+      { x: container.x + 28, y: 9 },
+      { x: container.x + 28, y: 19 },
+      { x: container.x + w / 2, y: 32 },
+    ];
+    const titleObs = { x: container.x + container.width / 2 - 30, y: -10, width: 60, height: 20 };
+    const epObs = { x: container.x + 19, y: -9, width: 18, height: 18 };
+    const stateObs = { x: container.x + 18, y: 32, width: w - 36, height: 50 };
+    const obstacles = [titleObs, epObs, stateObs];
+
+    const offset = placeEdgeLabelAvoidingObstacles(pts, label, obstacles, 8, { container });
+    expect(offset).toBeDefined();
+    const placed = computeEdgeLabelBox(pts, label, offset)!.box;
+    expect(placed.x).toBeGreaterThanOrEqual(container.x - 1e-6);
+    expect(placed.x + placed.width).toBeLessThanOrEqual(container.x + container.width + 1e-6);
+    expect(placed.y).toBeGreaterThanOrEqual(container.y - 1e-6);
+    expect(placed.y + placed.height).toBeLessThanOrEqual(container.y + container.height + 1e-6);
+    expect(h).toBe(18);
+    for (const obs of obstacles) {
+      const disjoint =
+        placed.x + placed.width <= obs.x + 1e-6 ||
+        obs.x + obs.width <= placed.x + 1e-6 ||
+        placed.y + placed.height <= obs.y + 1e-6 ||
+        obs.y + obs.height <= placed.y + 1e-6;
+      expect(disjoint).toBe(true);
+    }
+  });
 });

@@ -366,6 +366,19 @@ describe('UML-aware hierarchical layout', () => {
       expectInsideBox(operating, monitorRegion);
       expectInsideBox(controlRegion, control);
 
+      for (const orthId of ['calibration-region', 'monitor-region']) {
+        const orth = regMap.get(orthId)!;
+        const orthLabelBox = computeRegionLabelBox(orth);
+        if (orthLabelBox) {
+          for (const node of result.nodes) {
+            expect(boxesOverlap(orthLabelBox, node)).toBe(false);
+          }
+          if (orthId === 'monitor-region') {
+            expect(boxesOverlap(orthLabelBox, control)).toBe(false);
+          }
+        }
+      }
+
       // Composite-endpoint edges render full polylines via drawEdges.
       const drawn = drawEdges(toVisibleGraph(result));
       for (const edgeId of ['begin', 'finish', 'control-begin', 'control-done']) {
@@ -582,4 +595,233 @@ describe('UML-aware hierarchical layout', () => {
       expect(boxesOverlap(labelBox, node)).toBe(false);
     }
   });
+
+  it('reserves horizontal room around vertical orthogonal region labels in TB layout without overlapping states', () => {
+    const doc = makeDoc(
+      [
+        makeNode('s1', 'r1', { umlKind: 'state', label: 'PrimaryState' }),
+        makeNode('s2', 'r2', { umlKind: 'state', label: 'SecondaryState' }),
+        makeNode('s3', 'r3', { umlKind: 'state', label: 'TertiaryState' }),
+      ],
+      [
+        makeEdge('e1', 's1', 's1', { triggers: ['tick'] }),
+        makeEdge('e2', 's2', 's2', { triggers: ['poll'] }),
+      ],
+      [
+        makeRegion('comp', null, { label: 'System', role: 'composite' }),
+        makeRegion('r1', 'comp', { role: 'orthogonal-region' }),
+        makeRegion('r2', 'comp', { label: 'Monitoring', role: 'orthogonal-region' }),
+        makeRegion('r3', 'comp', { label: 'Calibration', role: 'orthogonal-region' }),
+      ],
+    );
+
+    const { document: result } = computeLayout(doc, { direction: 'TB' });
+    expectNoNodeOverlaps(result.nodes);
+    const regMap = new Map(result.regions.map((r) => [r.id, r]));
+    const r2 = regMap.get('r2')!;
+    const r3 = regMap.get('r3')!;
+    expect(r2.separatorSegments).toHaveLength(2);
+    expect(r3.separatorSegments).toHaveLength(2);
+
+    const label2 = computeRegionLabelBox(r2)!;
+    const label3 = computeRegionLabelBox(r3)!;
+    expect(label2).not.toBeNull();
+    expect(label3).not.toBeNull();
+    expect(boxesOverlap(label2, label3)).toBe(false);
+
+    for (const orthLabel of [label2, label3]) {
+      for (const node of result.nodes) {
+        expect(boxesOverlap(orthLabel, node)).toBe(false);
+      }
+    }
+  });
+
+  it('keeps entryPoint and exitPoint internal transition labels inside their composite while leaving external labels unconstrained', () => {
+    const baseComp = makeRegion('comp', null, { label: 'Controller', role: 'composite' });
+    const doc = makeDoc(
+      [
+        makeNode('start', null, { umlKind: 'pseudostate', pseudostateKind: 'initial' }),
+        makeNode('ep', 'comp', { umlKind: 'pseudostate', pseudostateKind: 'entryPoint' }),
+        makeNode('s', 'comp', { umlKind: 'state', label: 'Working State Execution Phase' }),
+        makeNode('xp', 'comp', { umlKind: 'pseudostate', pseudostateKind: 'exitPoint' }),
+        makeNode('done', null, { umlKind: 'final' }),
+      ],
+      [
+        makeEdge('ext_in', 'start', 'ep', { label: 'enter' }),
+        makeEdge('int_in', 'ep', 's', {
+          triggers: ['initialize'],
+          guard: 'ready && valid',
+          effect: 'setup()',
+        }),
+        makeEdge('int_out', 's', 'xp', {
+          triggers: ['complete'],
+          guard: 'flushed',
+          effect: 'teardown()',
+        }),
+        makeEdge('ext_out', 'xp', 'done'),
+      ],
+      [baseComp],
+    );
+
+    const { document: result } = computeLayout(doc, { direction: 'TB' });
+    const comp = result.regions[0];
+    const compLabel = computeRegionLabelBox(comp);
+    const drawn = drawEdges(toVisibleGraph(result));
+    const boxById = new Map(drawn.map((d) => [d.edge.id, d.labelBox]));
+
+    for (const internalId of ['int_in', 'int_out']) {
+      const box = boxById.get(internalId)!;
+      expect(box).toBeDefined();
+      expect(comp.width).toBeGreaterThan(box.width);
+      expectInsideBox(comp, box);
+      if (compLabel) expect(boxesOverlap(box, compLabel)).toBe(false);
+      for (const node of result.nodes) {
+        expect(boxesOverlap(box, node)).toBe(false);
+      }
+    }
+
+    const extBox = boxById.get('ext_in')!;
+    expect(extBox).toBeDefined();
+    expect(boxesOverlap(comp, extBox)).toBe(false);
+    for (const node of result.nodes) {
+      expect(boxesOverlap(extBox, node)).toBe(false);
+    }
+
+    // Headered composite variant: internal port transition stays below header and inside composite.
+    const headerComp = makeRegion('comp', null, {
+      label: 'HeaderedController',
+      role: 'composite',
+      behaviors: { entry: ['init()'] },
+    });
+    const headerDoc = makeDoc(
+      [
+        makeNode('ep', 'comp', { umlKind: 'pseudostate', pseudostateKind: 'entryPoint' }),
+        makeNode('s', 'comp', { umlKind: 'state', label: 'Active Processing Execution State' }),
+      ],
+      [
+        makeEdge('int_in', 'ep', 's', {
+          triggers: ['boot'],
+          guard: 'healthy',
+          effect: 'arm()',
+        }),
+      ],
+      [headerComp],
+    );
+    const { document: headerResult } = computeLayout(headerDoc, { direction: 'TB' });
+    const headerOut = headerResult.regions[0];
+    const headerH = computeCompositeHeaderHeight(headerComp);
+    const headerBox = drawEdges(toVisibleGraph(headerResult))[0].labelBox!;
+    expect(headerBox).toBeDefined();
+    expect(headerOut.width).toBeGreaterThan(headerBox.width);
+    expectInsideBox(headerOut, headerBox);
+    expect(headerBox.y).toBeGreaterThanOrEqual(headerOut.y + headerH - 1e-6);
+    for (const node of headerResult.nodes) {
+      expect(boxesOverlap(headerBox, node)).toBe(false);
+    }
+  });
+
+  it('expands orthogonal lanes for outer pseudostate labels so they stay inside and avoid sibling region labels in TB', () => {
+    const doc = makeDoc(
+      [
+        makeNode('ch', 'r1', {
+          umlKind: 'pseudostate',
+          pseudostateKind: 'choice',
+          label: '檢查設備狀態並選擇下一個處理流程',
+        }),
+        makeNode('w', 'r2', { umlKind: 'state', label: 'Watch' }),
+      ],
+      [],
+      [
+        makeRegion('comp', null, { label: 'Flow', role: 'composite' }),
+        makeRegion('r1', 'comp', { role: 'orthogonal-region' }),
+        makeRegion('r2', 'comp', { label: 'Monitoring', role: 'orthogonal-region' }),
+      ],
+    );
+
+    const { document: result } = computeLayout(doc, { direction: 'TB' });
+    const regMap = new Map(result.regions.map((r) => [r.id, r]));
+    const comp = regMap.get('comp')!;
+    const r1 = regMap.get('r1')!;
+    const r2 = regMap.get('r2')!;
+    const choice = result.nodes.find((n) => n.id === 'ch')!;
+    const choiceLabel = computeNodeLabelBox(choice)!;
+    const r2Label = computeRegionLabelBox(r2)!;
+
+    expect(choiceLabel).not.toBeNull();
+    expect(r2Label).not.toBeNull();
+    expectInsideBox(comp, choiceLabel);
+    expectInsideBox(r1, choiceLabel);
+    expect(boxesOverlap(choiceLabel, r2Label)).toBe(false);
+    for (const node of result.nodes) {
+      expect(boxesOverlap(r2Label, node)).toBe(false);
+    }
+  });
+
+  it('preserves visible TB orthogonal separator segments and inside-bounds placement for 12-line region names', () => {
+    const multilineLabel = Array.from({ length: 12 }, (_, i) => `Line ${i + 1}`).join('\n');
+    const doc = makeDoc(
+      [
+        makeNode('s1', 'r1', { umlKind: 'state', label: 'Left' }),
+        makeNode('s2', 'r2', { umlKind: 'state', label: 'Right' }),
+      ],
+      [],
+      [
+        makeRegion('comp', null, { label: 'Multiline', role: 'composite' }),
+        makeRegion('r1', 'comp', { role: 'orthogonal-region' }),
+        makeRegion('r2', 'comp', { label: multilineLabel, role: 'orthogonal-region' }),
+      ],
+    );
+
+    const { document: result } = computeLayout(doc, { direction: 'TB' });
+    const regMap = new Map(result.regions.map((r) => [r.id, r]));
+    const comp = regMap.get('comp')!;
+    const r2 = regMap.get('r2')!;
+    expect(r2.separatorSegments).toHaveLength(2);
+    const [segA, segB] = r2.separatorSegments!;
+    expect(segA[1].y - segA[0].y).toBeGreaterThan(0);
+    expect(segB[1].y - segB[0].y).toBeGreaterThan(0);
+
+    const r2Label = computeRegionLabelBox(r2)!;
+    expect(r2Label).not.toBeNull();
+    const gapCx = (segA[1].x + segB[0].x) / 2;
+    const gapCy = (segA[1].y + segB[0].y) / 2;
+    expect(r2Label.x + r2Label.width / 2).toBeCloseTo(gapCx, 6);
+    expect(r2Label.y + r2Label.height / 2).toBeCloseTo(gapCy, 6);
+    expectInsideBox(comp, r2Label);
+    for (const node of result.nodes) {
+      expect(boxesOverlap(r2Label, node)).toBe(false);
+    }
+  });
+
+  it.each(['TB', 'LR'] as const)(
+    'expands composite width so wide CJK internal entryPoint transition labels fit completely inside in %s',
+    (direction: LayoutDirection) => {
+      const doc = makeDoc(
+        [
+          makeNode('ep', 'comp', { umlKind: 'pseudostate', pseudostateKind: 'entryPoint' }),
+          makeNode('idle', 'comp', { umlKind: 'state', label: 'Idle' }),
+        ],
+        [
+          makeEdge('e_cjk', 'ep', 'idle', {
+            triggers: ['初始化流程'],
+            guard: '設備連線正常 && 電源可用',
+            effect: '讀取目前設定並載入預設參數',
+          }),
+        ],
+        [makeRegion('comp', null, { label: 'Operating', role: 'composite' })],
+      );
+
+      const { document: result } = computeLayout(doc, { direction });
+      const comp = result.regions[0];
+      const compLabel = computeRegionLabelBox(comp);
+      const labelBox = drawEdges(toVisibleGraph(result))[0].labelBox!;
+      expect(labelBox).toBeDefined();
+      expect(comp.width).toBeGreaterThan(labelBox.width);
+      expectInsideBox(comp, labelBox);
+      if (compLabel) expect(boxesOverlap(labelBox, compLabel)).toBe(false);
+      for (const node of result.nodes) {
+        expect(boxesOverlap(labelBox, node)).toBe(false);
+      }
+    },
+  );
 });
