@@ -68,3 +68,20 @@ it('flags missing owners, incomplete branches and inconsistent machine names', (
     'uml-submachine-name-conflict',
   ]);
 });
+
+it('detects a pseudostate with missing subtype on the branched side of a fork or join', () => {
+  const doc = b.importExternalGraph({
+    nodes: [
+      { id: 'fork', umlKind: 'pseudostate', pseudostateKind: 'fork' },
+      { id: 'join', umlKind: 'pseudostate', pseudostateKind: 'join' },
+      { id: 'unknown', umlKind: 'pseudostate' },
+    ],
+    edges: [
+      { source: 'fork', target: 'unknown' },
+      { source: 'unknown', target: 'join' },
+    ],
+  });
+  expect(b.validateUmlDocument(doc).map((d) => d.code)).toEqual(
+    expect.arrayContaining(['uml-fork-target', 'uml-join-source']),
+  );
+});

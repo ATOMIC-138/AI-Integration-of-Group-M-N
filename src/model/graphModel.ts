@@ -1,6 +1,13 @@
-import { attachPort, proxySize, refreshDividers } from './regionGeometry';
+import { attachPort, laneInsets, proxySize, refreshDividers } from './regionGeometry';
 import { computeUmlNodeSize } from '../editor/umlGeometry';
-import type { Point, RegionNode, StateMachineDocument, StateNode, TransitionEdge } from '../types/graph';
+import type {
+  LayoutDirection,
+  Point,
+  RegionNode,
+  StateMachineDocument,
+  StateNode,
+  TransitionEdge,
+} from '../types/graph';
 
 const REGION_EXPAND_MARGIN = 24;
 const DEFAULT_COLLAPSED_RADIUS = 36;
@@ -19,6 +26,7 @@ export function cloneDocument(doc: StateMachineDocument): StateMachineDocument {
  */
 function ensureEnclosingRegions(
   doc: StateMachineDocument,
+  previous: StateMachineDocument,
   startRegionId: string | null,
   bounds: { x: number; y: number; width: number; height: number },
 ): void {
@@ -60,9 +68,20 @@ function ensureEnclosingRegions(
     childMinY = region.y;
     childMaxX = region.x + region.width;
     childMaxY = region.y + region.height;
-    // Parallel lanes already span the parent. Padding them again grows it on every drag.
-    margin = region.role === 'orthogonal-region' ? 0 : REGION_EXPAND_MARGIN;
-    refreshDividers(doc, region);
+    if (region.role === 'orthogonal-region') {
+      const inset = laneInsets(previous, region);
+      if (inset?.axis === 'x') {
+        childMinX -= inset.before;
+        childMaxX += inset.after;
+      } else if (inset?.axis === 'y') {
+        childMinY -= inset.before;
+        childMaxY += inset.after;
+      }
+      margin = 0;
+    } else {
+      margin = REGION_EXPAND_MARGIN;
+    }
+    refreshDividers(doc, region, previous);
     currentId = region.parentId;
   }
 }
@@ -77,7 +96,7 @@ export function moveNode(doc: StateMachineDocument, nodeId: string, x: number, y
   if (target) {
     target.x = x;
     target.y = y;
-    if (!attachPort(next, target)) ensureEnclosingRegions(next, target.regionId, target);
+    if (!attachPort(next, target)) ensureEnclosingRegions(next, doc, target.regionId, target);
     return next;
   }
 
@@ -85,7 +104,7 @@ export function moveNode(doc: StateMachineDocument, nodeId: string, x: number, y
   if (collapsedRegion) {
     const { width, height } = proxySize(collapsedRegion);
     collapsedRegion.collapsedPosition = { x: x + width / 2, y: y + height / 2 };
-    ensureEnclosingRegions(next, collapsedRegion.parentId, { x, y, width, height });
+    ensureEnclosingRegions(next, doc, collapsedRegion.parentId, { x, y, width, height });
     return next;
   }
 
@@ -128,7 +147,7 @@ export function addNode(doc: StateMachineDocument, node: Omit<StateNode, 'isUser
     isUserCreated: true,
   };
   next.nodes.push(created);
-  if (!attachPort(next, created)) ensureEnclosingRegions(next, created.regionId, created);
+  if (!attachPort(next, created)) ensureEnclosingRegions(next, doc, created.regionId, created);
   return next;
 }
 
@@ -204,7 +223,7 @@ export function addRegion(
   const next = cloneDocument(doc);
   const created = { collapsed: false, ...structuredClone(region) };
   next.regions.push(created);
-  ensureEnclosingRegions(next, created.parentId, created);
+  ensureEnclosingRegions(next, doc, created.parentId, created);
   return next;
 }
 
@@ -218,18 +237,24 @@ export function updateNodeProperties(
   doc: StateMachineDocument,
   id: string,
   patch: Partial<Omit<StateNode, 'id' | 'regionId' | 'x' | 'y' | 'isUserCreated'>>,
+  direction?: LayoutDirection,
 ) {
   const next = cloneDocument(doc);
   const node = find(next.nodes, id);
+  const wasHorizontalBar =
+    (node.pseudostateKind === 'fork' || node.pseudostateKind === 'join') && node.width > node.height;
   Object.assign(node, structuredClone(patch));
-  if (node.umlKind || node.behaviors || node.internalTransitions) {
-    const direction =
-      node.width > node.height && ['fork', 'join'].includes(node.pseudostateKind ?? '') ? 'TB' : 'LR';
-    const size = computeUmlNodeSize(node, direction);
-    node.width = Math.max(node.width, size.width);
-    node.height = Math.max(node.height, size.height);
+  if ('umlKind' in patch && node.umlKind !== 'pseudostate') delete node.pseudostateKind;
+  if (node.umlKind || node.behaviors || node.internalTransitions || node.submachine) {
+    const size = computeUmlNodeSize(node, direction ?? (wasHorizontalBar ? 'TB' : 'LR'));
+    if (node.umlKind === 'pseudostate' || node.umlKind === 'final') {
+      Object.assign(node, size);
+    } else {
+      node.width = Math.max(node.width, size.width);
+      node.height = Math.max(node.height, size.height);
+    }
   }
-  if (!attachPort(next, node)) ensureEnclosingRegions(next, node.regionId, node);
+  if (!attachPort(next, node)) ensureEnclosingRegions(next, doc, node.regionId, node);
   return next;
 }
 
@@ -253,9 +278,15 @@ export function updateRegionProperties(
 ) {
   const next = cloneDocument(doc);
   const region = find(next.regions, id);
+  const { width, height } = region;
   Object.assign(region, structuredClone(patch));
-  refreshDividers(next, region);
-  ensureEnclosingRegions(next, region.parentId, region);
+  refreshDividers(next, region, doc);
+  if (region.width !== width || region.height !== height) {
+    ensureEnclosingRegions(next, doc, region.parentId, region);
+  } else if (region.role === 'orthogonal-region') {
+    const parent = next.regions.find((r) => r.id === region.parentId);
+    if (parent) refreshDividers(next, parent, doc);
+  }
   return next;
 }
 
@@ -282,14 +313,7 @@ export function removeElement(doc: StateMachineDocument, id: string, kind?: 'nod
   next.nodes = next.nodes.filter((n) => !removed.has(n.id));
   next.regions = next.regions.filter((r) => !removed.has(r.id));
   next.edges = next.edges.filter((e) => !removed.has(e.source) && !removed.has(e.target));
-  if (parentId) {
-    const lanes = next.regions.filter((r) => r.parentId === parentId && r.role === 'orthogonal-region');
-    const segment = lanes.find((r) => r.separatorSegments?.length)?.separatorSegments?.[0];
-    if (segment && lanes.length) {
-      const axis = segment[0].y === segment[1].y ? 'y' : 'x';
-      lanes.sort((a, b) => a[axis] - b[axis]);
-      delete lanes[0].separatorSegments;
-    }
-  }
+  const parent = next.regions.find((r) => r.id === parentId);
+  if (parent) refreshDividers(next, parent, doc);
   return next;
 }

@@ -61,3 +61,9 @@ it('rejects broken references, duplicate IDs and malformed UML data', () => {
     /entry/,
   );
 });
+
+it('validates the machine display name using the same type as region and vertex names', () => {
+  expect(() => backend.importExternalGraph({ ...sample, displayName: 42 })).toThrow(/displayName/);
+  const named = backend.importExternalGraph({ ...sample, displayName: '整合狀態機' });
+  expect(named.metadata?.displayName).toBe('整合狀態機');
+});

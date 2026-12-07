@@ -149,7 +149,7 @@ export function importExternalGraph(rawJson: unknown): StateMachineDocument {
     return {
       ...nodeFields(rec),
       id,
-      label: typeof rec.label === 'string' ? rec.label : rec.anonymous ? '' : id,
+      label: typeof rec.label === 'string' ? rec.label : rec.anonymous || rec.umlKind !== undefined ? '' : id,
       x: 0,
       y: 0,
       width: isFiniteNumber(rec.width) && rec.width > 0 ? rec.width : DEFAULT_NODE_WIDTH,

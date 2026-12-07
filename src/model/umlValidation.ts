@@ -40,18 +40,24 @@ export function validateUmlDocument(doc: StateMachineDocument): UmlDiagnostic[] 
     if (!incoming.has(e.target)) incoming.set(e.target, []);
     outgoing.get(e.source)!.push(e);
     incoming.get(e.target)!.push(e);
-    const from = nodes.get(e.source)?.pseudostateKind,
-      to = nodes.get(e.target)?.pseudostateKind;
+    const source = nodes.get(e.source),
+      target = nodes.get(e.target);
+    const from = source?.pseudostateKind,
+      to = target?.pseudostateKind;
+    const sourceIsPseudo = Boolean(from) || source?.umlKind === 'pseudostate';
+    const targetIsPseudo = Boolean(to) || target?.umlKind === 'pseudostate';
     if (e.triggers?.some((t) => t.trim())) {
       if (from === 'initial' && top(e.source))
         report(e.id, 'initial-trigger-context', '請確認起點的觸發條件是否代表建立事件。', 'warning');
-      else if (from) report(e.id, 'pseudostate-trigger', '偽狀態的出線不能有觸發條件。');
+      else if (sourceIsPseudo) report(e.id, 'pseudostate-trigger', '偽狀態的出線不能有觸發條件。');
       else if (to === 'join') report(e.id, 'join-trigger', '匯流的入線不能有觸發條件。');
     }
     if (e.guard?.trim() && (from === 'initial' || from === 'fork' || to === 'join'))
       report(e.id, 'segment-guard', '起點與分流的出線、匯流的入線不能有守衛條件。');
-    if (from === 'fork' && (to || orthogonal(e.target))) report(e.id, 'fork-target', '分流必須連向狀態。');
-    if (to === 'join' && (from || orthogonal(e.source))) report(e.id, 'join-source', '匯流必須來自狀態。');
+    if (from === 'fork' && (targetIsPseudo || orthogonal(e.target)))
+      report(e.id, 'fork-target', '分流必須連向狀態。');
+    if (to === 'join' && (sourceIsPseudo || orthogonal(e.source)))
+      report(e.id, 'join-source', '匯流必須來自狀態。');
     const a = chain(e.source),
       b = chain(e.target);
     const common = a.filter((v, i) => b[i] === v).at(-1) ?? null;

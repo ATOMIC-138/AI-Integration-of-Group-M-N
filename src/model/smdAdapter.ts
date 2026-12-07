@@ -7,6 +7,9 @@ import { edgeFields, id, list, nodeFields, record, regionFields } from './umlFie
 export function importSmd(raw: unknown): StateMachineDocument {
   const root = record(raw, 'SMD');
   if (root.schemaVersion !== '0.1.0-draft') throw Error('Unsupported SMD version');
+  if (root.displayName !== undefined && typeof root.displayName !== 'string') {
+    throw Error('Invalid SMD displayName');
+  }
   const owners: Record<string, string | null> = Object.create(null);
   const doc: StateMachineDocument = {
     schemaVersion: '1.1',

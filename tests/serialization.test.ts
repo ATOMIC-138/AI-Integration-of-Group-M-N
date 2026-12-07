@@ -53,3 +53,16 @@ it('rejects corrupt stored label coordinates', () => {
   doc.edges[0].labelOffset = { x: 0, y: Infinity };
   expect(() => b.loadSavedDocument(b.exportDocument(doc))).toThrow(/labelOffset/);
 });
+
+it('retains legacy ID labels without showing IDs for unnamed UML symbols', () => {
+  const { nodes } = b.importExternalGraph({
+    nodes: [
+      { id: 'legacy' },
+      { id: 'initial', umlKind: 'pseudostate', pseudostateKind: 'initial' },
+      { id: 'final', umlKind: 'final' },
+      { id: 'named', umlKind: 'final', label: 'Complete' },
+    ],
+    edges: [],
+  });
+  expect(nodes.map((n) => n.label)).toEqual(['legacy', '', '', 'Complete']);
+});

@@ -37,37 +37,68 @@ export function attachPort(doc: StateMachineDocument, node: StateNode): boolean 
   return true;
 }
 
-// WP2 stores each divider on the later sibling. Keep its axis and the
-// opening for the caption when a drag enlarges the enclosing frame.
-export function refreshDividers(doc: StateMachineDocument, parent: RegionNode) {
-  const children = doc.regions.filter((r) => r.parentId === parent.id && r.role === 'orthogonal-region');
-  const sample = children.find((r) => r.separatorSegments?.length)?.separatorSegments?.[0];
-  if (!sample || children.length < 2) return;
-  const horizontal = sample[0].y === sample[1].y;
-  const start = horizontal ? parent.x : Math.min(...children.map((r) => r.y));
-  const end = horizontal ? parent.x + parent.width : parent.y + parent.height;
-  const mid = (start + end) / 2;
-  for (const r of children) {
-    if (horizontal) {
-      r.x = start;
-      r.width = end - start;
-    } else {
-      r.y = start;
-      r.height = end - start;
+function parallelLanes(doc: StateMachineDocument, parentId: string) {
+  return doc.regions.filter((r) => r.parentId === parentId && r.role === 'orthogonal-region');
+}
+
+function stackAxis(lanes: RegionNode[]): 'x' | 'y' | undefined {
+  const segment = lanes.find((r) => r.separatorSegments?.length)?.separatorSegments?.[0];
+  if (segment) return segment[0].y === segment[1].y ? 'x' : 'y';
+  // A caption can cover every segment. Infer the direction from the lane origins
+  // in that case, including files saved while the divider was hidden.
+  if (lanes.length < 2) return;
+  const aligned = (axis: 'x' | 'y') => lanes.every((r) => Math.abs(r[axis] - lanes[0][axis]) < 1e-6);
+  if (aligned('x') && !aligned('y')) return 'x';
+  if (aligned('y') && !aligned('x')) return 'y';
+}
+
+export function laneInsets(doc: StateMachineDocument, lane: RegionNode) {
+  if (lane.role !== 'orthogonal-region' || !lane.parentId) return;
+  const parent = doc.regions.find((r) => r.id === lane.parentId);
+  const previousLane = doc.regions.find((r) => r.id === lane.id);
+  const axis = stackAxis(parallelLanes(doc, lane.parentId));
+  if (!parent || !previousLane || !axis) return;
+  const size = axis === 'x' ? 'width' : 'height';
+  return {
+    axis,
+    size,
+    before: Math.max(0, previousLane[axis] - parent[axis]),
+    after: Math.max(0, parent[axis] + parent[size] - previousLane[axis] - previousLane[size]),
+  };
+}
+
+// WP2 puts a divider at the leading edge of every lane after the first.
+// Update those dividers without losing the padding inside the outer frame.
+export function refreshDividers(doc: StateMachineDocument, parent: RegionNode, previous: StateMachineDocument) {
+  const children = parallelLanes(doc, parent.id);
+  const axis = stackAxis(parallelLanes(previous, parent.id)) ?? stackAxis(children);
+  if (!axis) return;
+  const across = axis === 'x' ? 'y' : 'x';
+  children.sort((a, b) => a[across] - b[across]);
+  const size = axis === 'x' ? 'width' : 'height';
+  for (const lane of children) {
+    const inset = laneInsets(previous, lane);
+    if (inset) {
+      lane[axis] = parent[axis] + inset.before;
+      lane[size] = Math.max(0, parent[size] - inset.before - inset.after);
     }
-    if (!r.separatorSegments?.length) continue;
-    const size = !r.anonymous && r.label?.trim() ? computeLabelSize(r.label, 11) : null;
-    const gap = size ? (horizontal ? size.width : size.height) / 2 + 5 : 0;
-    const point = (t: number): Point => (horizontal ? { x: t, y: r.y } : { x: r.x, y: t });
-    r.separatorSegments = (
-      gap
-        ? [
-            [start, mid - gap],
-            [mid + gap, end],
-          ]
-        : [[start, end]]
-    )
-      .filter(([a, b]) => b > a)
-      .map(([a, b]) => [point(a), point(b)]);
+  }
+  const first = children[0];
+  if (!first) return;
+  delete first.separatorSegments;
+  const start = axis === 'x' ? parent.x : first.y;
+  const end = parent[axis] + parent[size];
+  const mid = (start + end) / 2;
+  for (const lane of children.slice(1)) {
+    const label = !lane.anonymous && lane.label?.trim() ? computeLabelSize(lane.label, 11) : null;
+    const gap = label ? label[size] / 2 + 5 : 0;
+    const point = (t: number): Point => (axis === 'x' ? { x: t, y: lane.y } : { x: lane.x, y: t });
+    const spans = gap
+      ? [
+          [start, mid - gap],
+          [mid + gap, end],
+        ]
+      : [[start, end]];
+    lane.separatorSegments = spans.filter(([a, b]) => b > a).map(([a, b]) => [point(a), point(b)]);
   }
 }
