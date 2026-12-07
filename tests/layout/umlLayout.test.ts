@@ -4,12 +4,14 @@ import {
   boxesOverlap,
   computeCompositeHeaderHeight,
   computeNodeLabelBox,
+  computeRegionLabelBox,
   computeUmlNodeSize,
   strokeBox,
   type RectBox,
 } from '../../src/editor/umlGeometry';
 import { computeLayout } from '../../src/layout';
 import { center } from '../../src/layout/edgeRouting';
+import { importExternalGraph } from '../../src/model';
 import type {
   LayoutDirection,
   PseudostateKind,
@@ -182,6 +184,8 @@ describe('UML-aware hierarchical layout', () => {
         expect(Math.abs(exitCenter.y - (session.y + session.height))).toBeLessThanOrEqual(0.1);
         expect(entryCenter.x).toBeGreaterThan(session.x);
         expect(entryCenter.x).toBeLessThan(session.x + session.width);
+        const sessionLabelBox = computeRegionLabelBox(session)!;
+        expect(boxesOverlap(entry, sessionLabelBox)).toBe(false);
       }
 
       // External approach into entryPoint & internal departure from entryPoint stay on respective sides.
@@ -269,6 +273,11 @@ describe('UML-aware hierarchical layout', () => {
       expect(r2.separatorSegments).toBeUndefined();
       expect(r3.separatorSegments).toHaveLength(2);
       const [segA, segB] = r3.separatorSegments!;
+      const r3LabelBox = computeRegionLabelBox(r3)!;
+      const gapCx = (segA[1].x + segB[0].x) / 2;
+      const gapCy = (segA[1].y + segB[0].y) / 2;
+      expect(r3LabelBox.x + r3LabelBox.width / 2).toBeCloseTo(gapCx, 6);
+      expect(r3LabelBox.y + r3LabelBox.height / 2).toBeCloseTo(gapCy, 6);
       if (direction === 'LR') {
         expect(segA[0].y).toBeCloseTo(r3.y, 6);
         expect(segB[1].y).toBeCloseTo(r3.y, 6);
@@ -510,4 +519,67 @@ describe('UML-aware hierarchical layout', () => {
       }
     },
   );
+
+  it('places multiple entryPoints in TB layout without overlapping the composite title or each other', () => {
+    const doc = makeDoc(
+      [
+        makeNode('ep1', 'comp', { umlKind: 'pseudostate', pseudostateKind: 'entryPoint' }),
+        makeNode('ep2', 'comp', { umlKind: 'pseudostate', pseudostateKind: 'entryPoint' }),
+        makeNode('ep3', 'comp', { umlKind: 'pseudostate', pseudostateKind: 'entryPoint' }),
+        makeNode('inner', 'comp', { umlKind: 'state', label: 'Inner' }),
+      ],
+      [makeEdge('e1', 'ep1', 'inner'), makeEdge('e2', 'ep2', 'inner'), makeEdge('e3', 'ep3', 'inner')],
+      [makeRegion('comp', null, { label: 'VeryLongCompositeTitle', role: 'composite' })],
+    );
+    const { document: result } = computeLayout(doc, { direction: 'TB' });
+    const comp = result.regions[0];
+    const titleBox = computeRegionLabelBox(comp)!;
+    const ports = ['ep1', 'ep2', 'ep3'].map((id) => result.nodes.find((n) => n.id === id)!);
+    expectNoNodeOverlaps(ports);
+    for (const port of ports) {
+      expect(Math.abs(center(port).y - comp.y)).toBeLessThanOrEqual(0.1);
+      expect(port.x).toBeGreaterThanOrEqual(comp.x);
+      expect(port.x + port.width).toBeLessThanOrEqual(comp.x + comp.width);
+      expect(boxesOverlap(port, titleBox)).toBe(false);
+    }
+  });
+
+  it('preserves explicit small dimensions on imported non-UML nodes after layout', () => {
+    const imported = importExternalGraph({
+      nodes: [
+        { id: 'n1', width: 40, height: 30 },
+        { id: 'n2', label: 'Small', width: 40, height: 30 },
+      ],
+      edges: [{ source: 'n1', target: 'n2' }],
+    });
+    const { document: result } = computeLayout(imported, { direction: 'LR' });
+    for (const node of result.nodes) {
+      expect({ width: node.width, height: node.height }).toEqual({ width: 40, height: 30 });
+    }
+  });
+
+  it('keeps short internal TB transition labels inside their enclosing composite', () => {
+    const doc = makeDoc(
+      [
+        makeNode('a', 'comp', { umlKind: 'state', label: 'Alpha State Waiting For Authorization' }),
+        makeNode('b', 'comp', { umlKind: 'state', label: 'Beta State Active Execution Phase' }),
+      ],
+      [
+        makeEdge('t1', 'a', 'b', {
+          triggers: ['go'],
+          guard: 'authorized',
+          effect: 'dispatch()',
+        }),
+      ],
+      [makeRegion('comp', null, { label: 'Controller', role: 'composite' })],
+    );
+    const { document: result } = computeLayout(doc, { direction: 'TB' });
+    const comp = result.regions[0];
+    const drawn = drawEdges(toVisibleGraph(result));
+    const labelBox = drawn[0].labelBox!;
+    expectInsideBox(comp, labelBox);
+    for (const node of result.nodes) {
+      expect(boxesOverlap(labelBox, node)).toBe(false);
+    }
+  });
 });
