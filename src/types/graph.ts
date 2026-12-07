@@ -11,6 +11,50 @@ export interface Point {
   y: number;
 }
 
+export type UmlVertexKind = 'state' | 'submachine' | 'final' | 'pseudostate';
+
+export type PseudostateKind =
+  | 'initial'
+  | 'choice'
+  | 'junction'
+  | 'fork'
+  | 'join'
+  | 'shallowHistory'
+  | 'deepHistory'
+  | 'entryPoint'
+  | 'exitPoint'
+  | 'terminate';
+
+export interface StateBehaviors {
+  entry?: string[];
+  do?: string[];
+  exit?: string[];
+  defer?: string[];
+  invariant?: string;
+}
+
+export interface InternalTransition {
+  id: string;
+  triggers?: string[];
+  guard?: string;
+  effect?: string;
+  sourceText?: string;
+}
+
+export interface SubmachineReference {
+  id: string;
+  displayName?: string;
+}
+
+export type RegionRole = 'composite' | 'orthogonal-region';
+
+export interface UmlDiagnostic {
+  code: string;
+  severity: 'error' | 'warning';
+  message: string;
+  elementId?: string;
+}
+
 export interface StateNode {
   id: string;
   label?: string;
@@ -20,6 +64,12 @@ export interface StateNode {
   height: number;
   regionId: string | null;
   isUserCreated?: boolean;
+  umlKind?: UmlVertexKind;
+  pseudostateKind?: PseudostateKind;
+  behaviors?: StateBehaviors;
+  submachine?: SubmachineReference;
+  internalTransitions?: InternalTransition[];
+  anonymous?: boolean;
 }
 
 export interface TransitionEdge {
@@ -29,6 +79,11 @@ export interface TransitionEdge {
   label?: string;
   waypoints: Point[];
   isUserCreated?: boolean;
+  triggers?: string[];
+  guard?: string;
+  effect?: string;
+  sourceText?: string;
+  labelOffset?: Point;
 }
 
 export interface RegionNode {
@@ -44,10 +99,15 @@ export interface RegionNode {
   collapsedPosition?: Point;
   /** Radius of the circular proxy node when collapsed. */
   collapsedRadius?: number;
+  role?: RegionRole;
+  behaviors?: StateBehaviors;
+  internalTransitions?: InternalTransition[];
+  anonymous?: boolean;
+  separatorSegments?: [Point, Point][];
 }
 
 export interface StateMachineDocument {
-  schemaVersion: '1.0';
+  schemaVersion: '1.0' | '1.1';
   /** True when coordinates are finalized/saved; Load must NEVER auto-relayout if true. */
   layoutApplied: boolean;
   nodes: StateNode[];
@@ -100,6 +160,12 @@ export interface VisibleNode {
   regionId: string | null;
   sourceRegionId?: string;
   isUserCreated?: boolean;
+  umlKind?: UmlVertexKind;
+  pseudostateKind?: PseudostateKind;
+  behaviors?: StateBehaviors;
+  submachine?: SubmachineReference;
+  internalTransitions?: InternalTransition[];
+  anonymous?: boolean;
 }
 
 export interface VisibleEdge {
@@ -114,6 +180,11 @@ export interface VisibleEdge {
   waypoints: Point[];
   isRedirected: boolean;
   isUserCreated?: boolean;
+  triggers?: string[];
+  guard?: string;
+  effect?: string;
+  sourceText?: string;
+  labelOffset?: Point;
 }
 
 export interface VisibleRegion {
@@ -124,6 +195,11 @@ export interface VisibleRegion {
   y: number;
   width: number;
   height: number;
+  role?: RegionRole;
+  behaviors?: StateBehaviors;
+  internalTransitions?: InternalTransition[];
+  anonymous?: boolean;
+  separatorSegments?: [Point, Point][];
 }
 
 export interface VisibleGraph {
