@@ -1,4 +1,7 @@
+import { attachPort, laneInsets, proxySize, refreshDividers } from './regionGeometry';
+import { computeUmlNodeSize } from '../editor/umlGeometry';
 import type {
+  LayoutDirection,
   Point,
   RegionNode,
   StateMachineDocument,
@@ -13,21 +16,8 @@ function clonePoint(p: Point): Point {
   return { x: p.x, y: p.y };
 }
 
-function cloneDocument(doc: StateMachineDocument): StateMachineDocument {
-  return {
-    schemaVersion: doc.schemaVersion,
-    layoutApplied: doc.layoutApplied,
-    nodes: doc.nodes.map((n) => ({ ...n })),
-    edges: doc.edges.map((e) => ({
-      ...e,
-      waypoints: e.waypoints.map(clonePoint),
-    })),
-    regions: doc.regions.map((r) => ({
-      ...r,
-      collapsedPosition: r.collapsedPosition ? clonePoint(r.collapsedPosition) : undefined,
-    })),
-    metadata: doc.metadata ? { ...doc.metadata } : undefined,
-  };
+export function cloneDocument(doc: StateMachineDocument): StateMachineDocument {
+  return structuredClone(doc);
 }
 
 /**
@@ -36,6 +26,7 @@ function cloneDocument(doc: StateMachineDocument): StateMachineDocument {
  */
 function ensureEnclosingRegions(
   doc: StateMachineDocument,
+  previous: StateMachineDocument,
   startRegionId: string | null,
   bounds: { x: number; y: number; width: number; height: number },
 ): void {
@@ -46,6 +37,7 @@ function ensureEnclosingRegions(
   let childMaxX = bounds.x + bounds.width;
   let childMaxY = bounds.y + bounds.height;
 
+  let margin = REGION_EXPAND_MARGIN;
   const visited = new Set<string>();
   while (currentId && !visited.has(currentId)) {
     visited.add(currentId);
@@ -54,10 +46,10 @@ function ensureEnclosingRegions(
       break;
     }
 
-    const reqMinX = childMinX - REGION_EXPAND_MARGIN;
-    const reqMinY = childMinY - REGION_EXPAND_MARGIN;
-    const reqMaxX = childMaxX + REGION_EXPAND_MARGIN;
-    const reqMaxY = childMaxY + REGION_EXPAND_MARGIN;
+    const reqMinX = childMinX - margin;
+    const reqMinY = childMinY - margin;
+    const reqMaxX = childMaxX + margin;
+    const reqMaxY = childMaxY + margin;
 
     const curMaxX = region.x + region.width;
     const curMaxY = region.y + region.height;
@@ -76,6 +68,20 @@ function ensureEnclosingRegions(
     childMinY = region.y;
     childMaxX = region.x + region.width;
     childMaxY = region.y + region.height;
+    if (region.role === 'orthogonal-region') {
+      const inset = laneInsets(previous, region);
+      if (inset?.axis === 'x') {
+        childMinX -= inset.before;
+        childMaxX += inset.after;
+      } else if (inset?.axis === 'y') {
+        childMinY -= inset.before;
+        childMaxY += inset.after;
+      }
+      margin = 0;
+    } else {
+      margin = REGION_EXPAND_MARGIN;
+    }
+    refreshDividers(doc, region, previous);
     currentId = region.parentId;
   }
 }
@@ -84,34 +90,21 @@ function ensureEnclosingRegions(
  * Moves a single node (or a collapsed region's circular proxy node) to top-left (x, y).
  * Never moves other nodes or triggers global relayout.
  */
-export function moveNode(
-  doc: StateMachineDocument,
-  nodeId: string,
-  x: number,
-  y: number,
-): StateMachineDocument {
+export function moveNode(doc: StateMachineDocument, nodeId: string, x: number, y: number): StateMachineDocument {
   const next = cloneDocument(doc);
   const target = next.nodes.find((n) => n.id === nodeId);
   if (target) {
     target.x = x;
     target.y = y;
-    ensureEnclosingRegions(next, target.regionId, target);
+    if (!attachPort(next, target)) ensureEnclosingRegions(next, doc, target.regionId, target);
     return next;
   }
 
   const collapsedRegion = next.regions.find((r) => r.id === nodeId && r.collapsed);
   if (collapsedRegion) {
-    const radius = collapsedRegion.collapsedRadius ?? DEFAULT_COLLAPSED_RADIUS;
-    collapsedRegion.collapsedPosition = {
-      x: x + radius,
-      y: y + radius,
-    };
-    ensureEnclosingRegions(next, collapsedRegion.parentId, {
-      x,
-      y,
-      width: radius * 2,
-      height: radius * 2,
-    });
+    const { width, height } = proxySize(collapsedRegion);
+    collapsedRegion.collapsedPosition = { x: x + width / 2, y: y + height / 2 };
+    ensureEnclosingRegions(next, doc, collapsedRegion.parentId, { x, y, width, height });
     return next;
   }
 
@@ -138,10 +131,7 @@ export function updateEdgeWaypoints(
 /**
  * Adds a user-created state node to the Underlying Graph.
  */
-export function addNode(
-  doc: StateMachineDocument,
-  node: Omit<StateNode, 'isUserCreated'>,
-): StateMachineDocument {
+export function addNode(doc: StateMachineDocument, node: Omit<StateNode, 'isUserCreated'>): StateMachineDocument {
   if (doc.nodes.some((n) => n.id === node.id)) {
     throw new Error(`Duplicate node id: ${node.id}`);
   }
@@ -153,11 +143,11 @@ export function addNode(
   }
   const next = cloneDocument(doc);
   const created: StateNode = {
-    ...node,
+    ...structuredClone(node),
     isUserCreated: true,
   };
   next.nodes.push(created);
-  ensureEnclosingRegions(next, created.regionId, created);
+  if (!attachPort(next, created)) ensureEnclosingRegions(next, doc, created.regionId, created);
   return next;
 }
 
@@ -171,16 +161,15 @@ export function addEdge(
   if (doc.edges.some((e) => e.id === edge.id)) {
     throw new Error(`Duplicate edge id: ${edge.id}`);
   }
-  if (!doc.nodes.some((n) => n.id === edge.source)) {
+  if (![...doc.nodes, ...doc.regions].some((n) => n.id === edge.source)) {
     throw new Error(`Edge source node not found: ${edge.source}`);
   }
-  if (!doc.nodes.some((n) => n.id === edge.target)) {
+  if (![...doc.nodes, ...doc.regions].some((n) => n.id === edge.target)) {
     throw new Error(`Edge target node not found: ${edge.target}`);
   }
   const next = cloneDocument(doc);
   next.edges.push({
-    ...edge,
-    waypoints: edge.waypoints.map(clonePoint),
+    ...structuredClone(edge),
     isUserCreated: true,
   });
   return next;
@@ -220,5 +209,111 @@ export function toggleRegionCollapse(
     }
   }
 
+  return next;
+}
+
+export function addRegion(
+  doc: StateMachineDocument,
+  region: Omit<RegionNode, 'collapsed'> & { collapsed?: boolean },
+) {
+  if (!region.id || [...doc.nodes, ...doc.regions].some((r) => r.id === region.id))
+    throw Error('Invalid or duplicate region id: ' + region.id);
+  if (region.parentId !== null && !doc.regions.some((r) => r.id === region.parentId))
+    throw Error('Unknown parent region');
+  const next = cloneDocument(doc);
+  const created = { collapsed: false, ...structuredClone(region) };
+  next.regions.push(created);
+  ensureEnclosingRegions(next, doc, created.parentId, created);
+  return next;
+}
+
+function find<T extends { id: string }>(items: T[], id: string): T {
+  const item = items.find((v) => v.id === id);
+  if (!item) throw Error('Element not found: ' + id);
+  return item;
+}
+
+export function updateNodeProperties(
+  doc: StateMachineDocument,
+  id: string,
+  patch: Partial<Omit<StateNode, 'id' | 'regionId' | 'x' | 'y' | 'isUserCreated'>>,
+  direction?: LayoutDirection,
+) {
+  const next = cloneDocument(doc);
+  const node = find(next.nodes, id);
+  const wasHorizontalBar =
+    (node.pseudostateKind === 'fork' || node.pseudostateKind === 'join') && node.width > node.height;
+  Object.assign(node, structuredClone(patch));
+  if ('umlKind' in patch && node.umlKind !== 'pseudostate') delete node.pseudostateKind;
+  if (node.umlKind || node.behaviors || node.internalTransitions || node.submachine) {
+    const size = computeUmlNodeSize(node, direction ?? (wasHorizontalBar ? 'TB' : 'LR'));
+    if (node.umlKind === 'pseudostate' || node.umlKind === 'final') {
+      Object.assign(node, size);
+    } else {
+      node.width = Math.max(node.width, size.width);
+      node.height = Math.max(node.height, size.height);
+    }
+  }
+  if (!attachPort(next, node)) ensureEnclosingRegions(next, doc, node.regionId, node);
+  return next;
+}
+
+export function updateEdgeProperties(
+  doc: StateMachineDocument,
+  id: string,
+  patch: Partial<Omit<TransitionEdge, 'id' | 'source' | 'target' | 'isUserCreated'>>,
+) {
+  const next = cloneDocument(doc);
+  const edge = find(next.edges, id);
+  if (!('sourceText' in patch) && ('triggers' in patch || 'guard' in patch || 'effect' in patch))
+    delete edge.sourceText;
+  Object.assign(edge, structuredClone(patch));
+  return next;
+}
+
+export function updateRegionProperties(
+  doc: StateMachineDocument,
+  id: string,
+  patch: Partial<Omit<RegionNode, 'id' | 'parentId' | 'x' | 'y' | 'collapsed'>>,
+) {
+  const next = cloneDocument(doc);
+  const region = find(next.regions, id);
+  const { width, height } = region;
+  Object.assign(region, structuredClone(patch));
+  refreshDividers(next, region, doc);
+  if (region.width !== width || region.height !== height) {
+    ensureEnclosingRegions(next, doc, region.parentId, region);
+  } else if (region.role === 'orthogonal-region') {
+    const parent = next.regions.find((r) => r.id === region.parentId);
+    if (parent) refreshDividers(next, parent, doc);
+  }
+  return next;
+}
+
+// Legacy graphs can reuse a node ID as an edge ID. Require the selection kind
+// in that case so deleting an edge cannot accidentally delete an entire state.
+export function removeElement(doc: StateMachineDocument, id: string, kind?: 'node' | 'region' | 'edge') {
+  const next = cloneDocument(doc);
+  const edge = next.edges.some((e) => e.id === id);
+  const node = next.nodes.some((n) => n.id === id);
+  const region = next.regions.some((r) => r.id === id);
+  if (!kind && edge && (node || region)) throw Error('Ambiguous element id: ' + id);
+  if (kind === 'edge' || (!kind && edge)) {
+    if (!edge) throw Error('Unknown edge: ' + id);
+    next.edges = next.edges.filter((e) => e.id !== id);
+    return next;
+  }
+  if ((!node && !region) || (kind === 'node' && !node) || (kind === 'region' && !region))
+    throw Error('Unknown element: ' + id);
+  const removed = new Set([id]);
+  for (const parent of removed)
+    for (const child of next.regions) if (child.parentId === parent) removed.add(child.id);
+  for (const n of next.nodes) if (n.regionId && removed.has(n.regionId)) removed.add(n.id);
+  const parentId = next.regions.find((r) => r.id === id)?.parentId;
+  next.nodes = next.nodes.filter((n) => !removed.has(n.id));
+  next.regions = next.regions.filter((r) => !removed.has(r.id));
+  next.edges = next.edges.filter((e) => !removed.has(e.source) && !removed.has(e.target));
+  const parent = next.regions.find((r) => r.id === parentId);
+  if (parent) refreshDividers(next, parent, doc);
   return next;
 }
