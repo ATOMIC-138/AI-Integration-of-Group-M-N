@@ -47,6 +47,7 @@ interface OrthogonalCompositePlan {
   height: number;
   rects: Map<string, LayoutBox>;
   relSeparators: Map<string, [Point, Point][]>;
+  directOffset?: Point;
 }
 
 function newLevel(): Level {
@@ -389,6 +390,49 @@ export function layoutHierarchy(doc: StateMachineDocument, settings: LayoutSetti
           for (const box of rects.values()) box.height = unifiedHeight;
         }
 
+        let directOffset: Point | undefined;
+        let directLayout: ReturnType<typeof layoutLayers> = {
+          boxes: new Map(),
+          guides: new Map(),
+          feedback: new Set(),
+          dummyNodeCount: 0,
+          iterationsRun: 0,
+          width: compW,
+          height: compH,
+        };
+        const nonOrthChildren = regionLevel.children.filter((c) => !isOrthogonalRegion(c));
+        for (const extraChild of nonOrthChildren) {
+          arrange(extraChild.id);
+          const childInner = layouts.get(extraChild.id)!;
+          const childHeaderH = computeCompositeHeaderHeight(extraChild);
+          compositeHeaderHeights.set(extraChild.id, childHeaderH);
+          const childInset = { x: sidePad, y: sidePad };
+          insets.set(extraChild.id, childInset);
+          regionLevel.sizes.set(regionKey(extraChild.id), {
+            width: Math.max(1, childInner.width) + 2 * childInset.x,
+            height: Math.max(1, childInner.height) + 2 * childInset.y + childHeaderH,
+          });
+        }
+        if (regionLevel.sizes.size > 0) {
+          const directEdges = regionLevel.edges.filter(
+            (e) => regionLevel.sizes.has(e.source) && regionLevel.sizes.has(e.target),
+          );
+          directLayout = layoutLayers(regionLevel.sizes, directEdges, settings);
+          if (horizontal) {
+            directOffset = { x: sidePad, y: compH };
+            compW = Math.max(compW, directLayout.width + 2 * sidePad);
+            compH += directLayout.height + sidePad;
+            const unifiedWidth = compW - 2 * sidePad;
+            for (const box of rects.values()) box.width = unifiedWidth;
+          } else {
+            directOffset = { x: compW, y: topGap };
+            compW += directLayout.width + sidePad;
+            compH = Math.max(compH, topGap + directLayout.height + sidePad);
+            const unifiedHeight = compH - topGap - sidePad;
+            for (const box of rects.values()) box.height = unifiedHeight;
+          }
+        }
+
         const relSeparators = new Map<string, [Point, Point][]>();
         orthChildren.forEach((orth, index) => {
           if (index === 0) return;
@@ -397,16 +441,9 @@ export function layoutHierarchy(doc: StateMachineDocument, settings: LayoutSetti
           if (segs.length > 0) relSeparators.set(orth.id, segs);
         });
 
-        orthogonalComposites.set(region.id, { width: compW, height: compH, rects, relSeparators });
-        layouts.set(region.id, {
-          boxes: new Map(),
-          guides: new Map(),
-          feedback: new Set(),
-          dummyNodeCount: 0,
-          iterationsRun: 0,
-          width: compW,
-          height: compH,
-        });
+        orthogonalComposites.set(region.id, { width: compW, height: compH, rects, relSeparators, directOffset });
+        insets.set(region.id, { x: 0, y: 0 });
+        layouts.set(region.id, directLayout);
         level.sizes.set(regionKey(region.id), { width: compW, height: compH });
         continue;
       }
@@ -457,7 +494,23 @@ export function layoutHierarchy(doc: StateMachineDocument, settings: LayoutSetti
     if (scope !== null && orthogonalComposites.has(scope)) {
       const compBox = absolute.get(regionKey(scope))!;
       const ortho = orthogonalComposites.get(scope)!;
+      if (ortho.directOffset) {
+        const directBase = { x: compBox.x + ortho.directOffset.x, y: compBox.y + ortho.directOffset.y };
+        offsets.set(scope, directBase);
+        for (const [key, box] of layouts.get(scope)!.boxes) {
+          absolute.set(key, position(box, directBase));
+        }
+      }
       for (const orth of levels.get(scope)!.children) {
+        if (!isOrthogonalRegion(orth)) {
+          const extraBox = absolute.get(regionKey(orth.id));
+          if (extraBox) {
+            const extraInset = insets.get(orth.id)!;
+            const extraHeaderH = compositeHeaderHeights.get(orth.id) ?? 0;
+            flatten(orth.id, { x: extraBox.x + extraInset.x, y: extraBox.y + extraInset.y + extraHeaderH });
+          }
+          continue;
+        }
         const relRect = ortho.rects.get(orth.id);
         if (!relRect) continue;
         const absRect = position(relRect, { x: compBox.x, y: compBox.y });
