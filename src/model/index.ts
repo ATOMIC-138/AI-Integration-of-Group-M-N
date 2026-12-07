@@ -7,15 +7,17 @@
  * without moving other nodes.
  */
 export {
+  addRegion,
+  updateNodeProperties,
+  updateRegionProperties,
+  updateEdgeProperties,
+  removeElement,
   addEdge,
   addNode,
   moveNode,
   toggleRegionCollapse,
   updateEdgeWaypoints,
 } from './graphModel';
+export { validateUmlDocument } from './umlValidation';
 export { projectVisibleGraph } from './visibleProjection';
-export {
-  exportDocument,
-  importExternalGraph,
-  loadSavedDocument,
-} from './serialization';
+export { exportDocument, importExternalGraph, loadSavedDocument } from './serialization';

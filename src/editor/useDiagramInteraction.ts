@@ -3,23 +3,32 @@
  * through `backend` or ./editorActions; nothing here ever runs a layout.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { Point, StateMachineDocument, VisibleGraph } from '../types/graph';
+import type { LayoutDirection, Point, StateMachineDocument, VisibleGraph } from '../types/graph';
 import { backend } from './backend';
 import type { CanvasHandlers } from './DiagramCanvas';
-import { createState, createTransition, dragNode, insertAt, removeAt, replaceAt } from './editorActions';
 import {
-  contentBoxes,
-  drawEdges,
-  fitViewport,
-  nearestSegmentIndex,
-  screenToWorld,
-  zoomAt,
-  type Viewport,
-} from './geometry';
+  countContents,
+  createComposite,
+  createTransition,
+  createVertex,
+  deleteElement,
+  dragNode,
+  expandTo,
+  insertAt,
+  removeAt,
+  replaceAt,
+  type ElementChoice,
+  type ElementKind,
+} from './editorActions';
+import { drawEdges, fitViewport, nearestSegmentIndex, screenToWorld, zoomAt, type Box, type Viewport } from './geometry';
+import { drawnBoxes } from './UmlShapes';
 
 export type Mode = 'select' | 'add-state' | 'add-transition';
 
-export type Selection = { type: 'node'; id: string } | { type: 'edge'; id: string; waypoint: number | null };
+export type Selection =
+  | { type: 'node'; id: string }
+  | { type: 'edge'; id: string; waypoint: number | null }
+  | { type: 'region'; id: string };
 
 export interface ContextMenu {
   /** Canvas-relative screen position. */
@@ -32,7 +41,8 @@ export interface ContextMenu {
 // `start` is in client coordinates. Edits are applied to the document captured
 // when the drag began, so intermediate positions leave no trace.
 type Drag = { start: Point; view: Viewport; moved: boolean } & (
-  | { kind: 'pan' }
+  /** A pan that never moves was a click, which selects `clickedRegion`. */
+  | { kind: 'pan'; clickedRegion?: string }
   | { kind: 'node'; id: string; origin: Point; doc: StateMachineDocument }
   | { kind: 'region-circle'; id: string; origin: Point; doc: StateMachineDocument }
   | { kind: 'waypoint'; edgeId: string; index: number; waypoints: Point[]; doc: StateMachineDocument }
@@ -40,11 +50,34 @@ type Drag = { start: Point; view: Viewport; moved: boolean } & (
 
 const DRAG_THRESHOLD = 3;
 const EMPTY_GRAPH: VisibleGraph = { nodes: [], edges: [], regions: [] };
+const SHOW_MARGIN = 24;
+
+/** Pan, without zooming, so that the middle of `box` is on a canvas of this size. */
+export function showBox(view: Viewport, box: Box, width: number, height: number): Viewport {
+  const x = (box.x + box.width / 2) * view.scale + view.x;
+  const y = (box.y + box.height / 2) * view.scale + view.y;
+  const onCanvas = x > SHOW_MARGIN && x < width - SHOW_MARGIN && y > SHOW_MARGIN && y < height - SHOW_MARGIN;
+  return onCanvas ? view : { ...view, x: view.x + width / 2 - x, y: view.y + height / 2 - y };
+}
+
+/** Where on the diagram a selection is drawn. */
+function selectionBox(graph: VisibleGraph, selection: Selection): Box | undefined {
+  if (selection.type !== 'edge') {
+    return [...graph.nodes, ...graph.regions].find((item) => item.id === selection.id);
+  }
+  const points = drawEdges(graph).find((item) => item.edge.id === selection.id)?.points;
+  if (!points) return undefined;
+  const xs = points.map((point) => point.x);
+  const ys = points.map((point) => point.y);
+  const [x, y] = [Math.min(...xs), Math.min(...ys)];
+  return { x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y };
+}
 
 export function useDiagramInteraction(
   doc: StateMachineDocument | null,
   setDoc: (doc: StateMachineDocument) => void,
   notify: (message: string) => void,
+  direction: LayoutDirection = 'LR',
 ) {
   const svgRef = useRef<SVGSVGElement>(null);
   const drag = useRef<Drag | null>(null);
@@ -55,6 +88,7 @@ export function useDiagramInteraction(
   const [pendingSource, setPendingSource] = useState<string | null>(null);
   const [selection, setSelection] = useState<Selection | null>(null);
   const [menu, setMenu] = useState<ContextMenu | null>(null);
+  const [element, setElement] = useState<ElementChoice>('state');
   const graph = useMemo(() => (doc ? backend.projectVisibleGraph(doc) : EMPTY_GRAPH), [doc]);
 
   const setMode = useCallback((next: Mode) => {
@@ -74,7 +108,7 @@ export function useDiagramInteraction(
   const fitToView = useCallback((target: StateMachineDocument) => {
     const rect = svgRef.current?.getBoundingClientRect();
     if (!rect) return;
-    setViewport(fitViewport(contentBoxes(backend.projectVisibleGraph(target)), rect.width, rect.height));
+    setViewport(fitViewport(drawnBoxes(backend.projectVisibleGraph(target)), rect.width, rect.height));
   }, []);
 
   const deleteWaypoint = useCallback(
@@ -85,6 +119,43 @@ export function useDiagramInteraction(
       setSelection({ type: 'edge', id: edgeId, waypoint: null });
     },
     [doc, graph, setDoc],
+  );
+
+  /** Delete an element. A region that still holds something is confirmed first: there is no undo. */
+  const remove = useCallback(
+    (kind: ElementKind, id: string) => {
+      // A drag in progress would put the element back on the next pointer move.
+      if (!doc || drag.current) return;
+      const region = kind === 'region' ? doc.regions.find((item) => item.id === id) : undefined;
+      const inside = region ? countContents(doc, id) : 0;
+      const question = `刪除「${region?.label || id}」會一併移除裡面的 ${inside} 個元件和相關連線，確定嗎？`;
+      if (inside > 0 && !window.confirm(question)) return;
+      setDoc(deleteElement(doc, kind, id));
+      setSelection(null);
+      // A transition being drawn may have started at what is now gone.
+      setMode('select');
+      notify('已刪除。');
+    },
+    [doc, setDoc, notify, setMode],
+  );
+
+  /** Select an element and make sure it can be seen: expand what hides it, pan to it. */
+  const reveal = useCallback(
+    (target: Selection) => {
+      if (!doc) return;
+      const edge = target.type === 'edge' ? doc.edges.find((item) => item.id === target.id) : undefined;
+      const { doc: opened, expanded } = expandTo(doc, edge ? [edge.source, edge.target] : [target.id]);
+      if (expanded.length > 0) {
+        setDoc(opened);
+        notify(`已展開「${expanded.map((region) => region.label || region.id).join('」「')}」以顯示目標。`);
+      }
+      setMode('select');
+      setSelection(target);
+      const rect = svgRef.current?.getBoundingClientRect();
+      const box = selectionBox(backend.projectVisibleGraph(opened), target);
+      if (rect && box) setViewport((view) => showBox(view, box, rect.width, rect.height));
+    },
+    [doc, setDoc, notify, setMode],
   );
 
   // Drags are tracked on window so they continue outside the canvas. (Pointer
@@ -122,6 +193,10 @@ export function useDiagramInteraction(
     };
     const finish = (event: PointerEvent) => {
       apply(event);
+      const done = drag.current;
+      if (done?.kind === 'pan' && !done.moved && done.clickedRegion) {
+        setSelection({ type: 'region', id: done.clickedRegion });
+      }
       drag.current = null;
       if (draggingDocRef.current) {
         draggingDocRef.current = false;
@@ -147,21 +222,31 @@ export function useDiagramInteraction(
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.target instanceof HTMLSelectElement || event.target instanceof HTMLInputElement) return;
+      // Keys typed into a form belong to the form.
+      const target = event.target;
+      if (
+        target instanceof HTMLSelectElement ||
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement
+      ) {
+        return;
+      }
       if (event.key === 'Escape') {
         reset();
-      } else if (
-        (event.key === 'Delete' || event.key === 'Backspace') &&
-        selection?.type === 'edge' &&
-        selection.waypoint !== null
-      ) {
+      } else if ((event.key === 'Delete' || event.key === 'Backspace') && mode === 'select' && selection) {
         event.preventDefault();
-        deleteWaypoint(selection.id, selection.waypoint);
+        if (selection.type === 'edge' && selection.waypoint !== null) {
+          deleteWaypoint(selection.id, selection.waypoint);
+        } else {
+          // The circle standing for a collapsed region is selected as a node.
+          const collapsed = selection.type === 'node' && doc?.regions.some((item) => item.id === selection.id);
+          remove(collapsed ? 'region' : selection.type, selection.id);
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selection, deleteWaypoint, reset]);
+  }, [doc, mode, selection, deleteWaypoint, remove, reset]);
 
   // React registers wheel listeners as passive, which cannot stop page scroll/zoom.
   useEffect(() => {
@@ -189,15 +274,34 @@ export function useDiagramInteraction(
     moved: false,
   });
 
+  /** First call picks the source of a new transition, the second the target. */
+  const pickEndpoint = (id: string) => {
+    if (!doc) return;
+    if (!pendingSource) {
+      setPendingSource(id);
+      return;
+    }
+    const created = createTransition(doc, pendingSource, id);
+    setDoc(created.doc);
+    setSelection({ type: 'edge', id: created.id, waypoint: null });
+    setMode('select');
+  };
+
   const handlers: CanvasHandlers = {
     onBackgroundPointerDown(event) {
       if (event.button !== 0) return;
       setMenu(null);
       if (mode === 'add-state' && doc) {
-        const created = createState(doc, screenToWorld(viewport, canvasPoint(event)));
-        setDoc(created.doc);
-        setSelection({ type: 'node', id: created.id });
-        setMode('select');
+        const at = screenToWorld(viewport, canvasPoint(event));
+        try {
+          const created = element === 'composite' ? createComposite(doc, at) : createVertex(doc, at, element, direction);
+          setDoc(created.doc);
+          setSelection({ type: element === 'composite' ? 'region' : 'node', id: created.id });
+          setMode('select');
+        } catch (error) {
+          // Stay in "add" mode, so that another place can be clicked.
+          notify(error instanceof Error ? error.message : String(error));
+        }
         return;
       }
       setSelection(null);
@@ -212,7 +316,26 @@ export function useDiagramInteraction(
     onRegionContextMenu(event, regionId) {
       event.preventDefault();
       event.stopPropagation();
-      setMenu({ ...canvasPoint(event), regionId, collapse: true });
+      // A parallel region is not collapsed on its own: its composite state is.
+      const region = doc?.regions.find((item) => item.id === regionId);
+      const target = region?.role === 'orthogonal-region' ? (region.parentId ?? regionId) : regionId;
+      setMenu({ ...canvasPoint(event), regionId: target, collapse: true });
+    },
+
+    onRegionPointerDown(event, regionId) {
+      if (event.button !== 0) return;
+      // When placing an element the click falls through to the canvas.
+      if (mode === 'add-state') return;
+      event.stopPropagation();
+      setMenu(null);
+      if (mode === 'add-transition') {
+        // Transitions join states: a click in a parallel region means its composite state.
+        const region = doc?.regions.find((item) => item.id === regionId);
+        pickEndpoint(region?.role === 'orthogonal-region' ? (region.parentId ?? regionId) : regionId);
+        return;
+      }
+      setSelection(null);
+      drag.current = { kind: 'pan', clickedRegion: regionId, ...dragStart(event) };
     },
 
     onNodePointerDown(event, node) {
@@ -222,14 +345,9 @@ export function useDiagramInteraction(
       if (mode === 'add-state') return;
       if (mode === 'add-transition') {
         if (node.kind === 'collapsed-region') {
-          notify('收合的區域不能當連線端點，請先展開再點內部節點。');
-        } else if (!pendingSource) {
-          setPendingSource(node.id);
+          notify('收合的區域不能當連線端點，請先展開。');
         } else {
-          const created = createTransition(doc, pendingSource, node.id);
-          setDoc(created.doc);
-          setSelection({ type: 'edge', id: created.id, waypoint: null });
-          setMode('select');
+          pickEndpoint(node.id);
         }
         return;
       }
@@ -291,11 +409,15 @@ export function useDiagramInteraction(
     },
   };
 
-  const runMenuAction = () => {
-    if (!doc || !menu) return;
-    setDoc(backend.toggleRegionCollapse(doc, menu.regionId, menu.collapse));
+  const toggleCollapse = (regionId: string, collapsed: boolean) => {
+    if (!doc) return;
+    setDoc(backend.toggleRegionCollapse(doc, regionId, collapsed));
     setSelection(null);
     setMode('select');
+  };
+
+  const runMenuAction = () => {
+    if (menu) toggleCollapse(menu.regionId, menu.collapse);
   };
 
   return {
@@ -305,10 +427,16 @@ export function useDiagramInteraction(
     isDragging,
     mode,
     setMode,
+    element,
+    setElement,
     pendingSource,
     selection,
+    setSelection,
     menu,
+    toggleCollapse,
     runMenuAction,
+    remove,
+    reveal,
     handlers,
     fitToView,
     reset,

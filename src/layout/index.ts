@@ -1,4 +1,4 @@
-import type { LayoutOptions, LayoutResult, StateMachineDocument } from '../types/graph';
+import type { LayoutOptions, LayoutResult, Point, StateMachineDocument } from '../types/graph';
 import { center } from './edgeRouting';
 import { layoutHierarchy } from './hierarchicalLayout';
 import { countRouteCrossings } from './routeCrossings';
@@ -8,8 +8,11 @@ function spacing(value: number | undefined, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : fallback;
 }
 
-function measureCrossings({ nodes, edges }: StateMachineDocument) {
-  const centers = new Map(nodes.map((node) => [node.id, center(node)]));
+function measureCrossings({ nodes, regions, edges }: StateMachineDocument) {
+  const centers = new Map<string, Point>([
+    ...nodes.map((node): [string, Point] => [node.id, center(node)]),
+    ...regions.map((region): [string, Point] => [region.id, center(region)]),
+  ]);
   const routes = edges.flatMap((edge) => {
     const start = centers.get(edge.source);
     const end = centers.get(edge.target);

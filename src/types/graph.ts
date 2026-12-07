@@ -39,6 +39,7 @@ export interface InternalTransition {
   guard?: string;
   effect?: string;
   sourceText?: string;
+  sourceInteractionId?: string;
 }
 
 export interface SubmachineReference {
@@ -83,6 +84,7 @@ export interface TransitionEdge {
   guard?: string;
   effect?: string;
   sourceText?: string;
+  sourceInteractionId?: string;
   labelOffset?: Point;
 }
 
@@ -117,7 +119,7 @@ export interface StateMachineDocument {
 }
 
 /** Standard external input format (from upstream groups, before initial layout). */
-export interface ExternalNodeInput {
+export interface ExternalNodeInput extends Pick<StateNode, 'umlKind' | 'pseudostateKind' | 'behaviors' | 'submachine' | 'internalTransitions' | 'anonymous'> {
   id: string;
   label?: string;
   regionId?: string | null;
@@ -125,14 +127,14 @@ export interface ExternalNodeInput {
   height?: number;
 }
 
-export interface ExternalEdgeInput {
+export interface ExternalEdgeInput extends Pick<TransitionEdge, 'triggers' | 'guard' | 'effect' | 'sourceText' | 'sourceInteractionId' | 'labelOffset'> {
   id?: string;
   source: string;
   target: string;
   label?: string;
 }
 
-export interface ExternalRegionInput {
+export interface ExternalRegionInput extends Pick<RegionNode, 'role' | 'behaviors' | 'internalTransitions' | 'anonymous' | 'separatorSegments'> {
   id: string;
   label?: string;
   parent?: string | null;
@@ -184,6 +186,7 @@ export interface VisibleEdge {
   guard?: string;
   effect?: string;
   sourceText?: string;
+  sourceInteractionId?: string;
   labelOffset?: Point;
 }
 

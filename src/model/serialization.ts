@@ -1,11 +1,6 @@
-import type {
-  ExternalGraphInput,
-  Point,
-  RegionNode,
-  StateMachineDocument,
-  StateNode,
-  TransitionEdge,
-} from '../types/graph';
+import { importSmd } from './smdAdapter';
+import { nodeFields, regionFields, edgeFields, point as parsePoint } from './umlFields';
+import type { RegionNode, StateMachineDocument, StateNode, TransitionEdge } from '../types/graph';
 
 const DEFAULT_NODE_WIDTH = 120;
 const DEFAULT_NODE_HEIGHT = 50;
@@ -17,13 +12,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
-}
-
-function parsePoint(raw: unknown, context: string): Point {
-  if (!isRecord(raw) || !isFiniteNumber(raw.x) || !isFiniteNumber(raw.y)) {
-    throw new Error(`Invalid point in ${context}`);
-  }
-  return { x: raw.x, y: raw.y };
 }
 
 function assertNoRegionCycles(regions: RegionNode[]): void {
@@ -46,12 +34,12 @@ function assertNoRegionCycles(regions: RegionNode[]): void {
  * our normalized Underlying Graph. Marks layoutApplied: false so the editor
  * runs automatic layout on first open.
  */
-export function importExternalGraph(
-  rawJson: string | ExternalGraphInput,
-): StateMachineDocument {
-  const parsed: unknown =
-    typeof rawJson === 'string' ? JSON.parse(rawJson) : rawJson;
+export function importExternalGraph(rawJson: unknown): StateMachineDocument {
+  const parsed: unknown = typeof rawJson === 'string' ? JSON.parse(rawJson) : rawJson;
 
+  if (isRecord(parsed) && parsed.schemaVersion === '0.1.0-draft') return importSmd(parsed);
+  if (isRecord(parsed) && parsed.layoutApplied === true && parsed.schemaVersion !== undefined)
+    return loadSavedDocument(parsed);
   if (!isRecord(parsed) || !Array.isArray(parsed.nodes) || !Array.isArray(parsed.edges)) {
     throw new Error('Invalid ExternalGraphInput: must contain nodes[] and edges[]');
   }
@@ -112,11 +100,7 @@ export function importExternalGraph(
     const rec = r as Record<string, unknown>;
     const id = rec.id as string;
     const explicitParent =
-      typeof rec.parentId === 'string'
-        ? rec.parentId
-        : typeof rec.parent === 'string'
-          ? rec.parent
-          : null;
+      typeof rec.parentId === 'string' ? rec.parentId : typeof rec.parent === 'string' ? rec.parent : null;
     const inferredParent = childToRegion.get(id) ?? null;
     if (explicitParent !== null && inferredParent !== null && explicitParent !== inferredParent) {
       throw new Error(
@@ -130,8 +114,9 @@ export function importExternalGraph(
     }
 
     return {
+      ...regionFields(rec),
       id,
-      label: typeof rec.label === 'string' ? rec.label : id,
+      label: typeof rec.label === 'string' ? rec.label : rec.anonymous ? '' : id,
       parentId,
       x: 0,
       y: 0,
@@ -148,8 +133,7 @@ export function importExternalGraph(
     const rec = n as Record<string, unknown>;
     const id = rec.id as string;
 
-    const explicitRegion =
-      typeof rec.regionId === 'string' ? rec.regionId : null;
+    const explicitRegion = typeof rec.regionId === 'string' ? rec.regionId : null;
     const inferredRegion = childToRegion.get(id) ?? null;
     if (explicitRegion !== null && inferredRegion !== null && explicitRegion !== inferredRegion) {
       throw new Error(
@@ -163,8 +147,9 @@ export function importExternalGraph(
     }
 
     return {
+      ...nodeFields(rec),
       id,
-      label: typeof rec.label === 'string' ? rec.label : id,
+      label: typeof rec.label === 'string' ? rec.label : rec.anonymous || rec.umlKind !== undefined ? '' : id,
       x: 0,
       y: 0,
       width: isFiniteNumber(rec.width) && rec.width > 0 ? rec.width : DEFAULT_NODE_WIDTH,
@@ -190,10 +175,10 @@ export function importExternalGraph(
     if (!isRecord(e) || typeof e.source !== 'string' || typeof e.target !== 'string') {
       throw new Error(`Invalid edge at index ${index}: missing source or target`);
     }
-    if (!nodeIds.has(e.source)) {
+    if (!nodeIds.has(e.source) && !regionIds.has(e.source)) {
       throw new Error(`Edge at index ${index} references unknown source node: ${e.source}`);
     }
-    if (!nodeIds.has(e.target)) {
+    if (!nodeIds.has(e.target) && !regionIds.has(e.target)) {
       throw new Error(`Edge at index ${index} references unknown target node: ${e.target}`);
     }
 
@@ -209,6 +194,7 @@ export function importExternalGraph(
 
     return {
       id,
+      ...edgeFields(e),
       source: e.source,
       target: e.target,
       label: typeof e.label === 'string' ? e.label : undefined,
@@ -218,12 +204,12 @@ export function importExternalGraph(
   });
 
   return {
-    schemaVersion: '1.0',
+    schemaVersion: '1.1',
     layoutApplied: false,
     nodes,
     edges,
     regions,
-    metadata: isRecord(parsed.metadata) ? { ...parsed.metadata } : undefined,
+    metadata: isRecord(parsed.metadata) ? structuredClone(parsed.metadata) : undefined,
   };
 }
 
@@ -232,23 +218,7 @@ export function importExternalGraph(
  * sizes, manual waypoints, region hierarchy, collapsed states, and user-created elements).
  */
 export function exportDocument(doc: StateMachineDocument): string {
-  const payload: StateMachineDocument = {
-    schemaVersion: '1.0',
-    layoutApplied: true,
-    nodes: doc.nodes.map((n) => ({ ...n })),
-    edges: doc.edges.map((e) => ({
-      ...e,
-      waypoints: e.waypoints.map((p) => ({ x: p.x, y: p.y })),
-    })),
-    regions: doc.regions.map((r) => ({
-      ...r,
-      collapsedPosition: r.collapsedPosition
-        ? { x: r.collapsedPosition.x, y: r.collapsedPosition.y }
-        : undefined,
-    })),
-    metadata: doc.metadata ? { ...doc.metadata } : undefined,
-  };
-  return JSON.stringify(payload, null, 2);
+  return JSON.stringify({ ...doc, schemaVersion: '1.1', layoutApplied: true }, null, 2);
 }
 
 /**
@@ -258,20 +228,15 @@ export function exportDocument(doc: StateMachineDocument): string {
  * and user-created elements WITHOUT invoking automatic layout.
  */
 export function loadSavedDocument(rawJson: string | unknown): StateMachineDocument {
-  const parsed: unknown =
-    typeof rawJson === 'string' ? JSON.parse(rawJson) : rawJson;
+  const parsed: unknown = typeof rawJson === 'string' ? JSON.parse(rawJson) : rawJson;
 
   if (!isRecord(parsed)) {
     throw new Error('Invalid saved document: expected JSON object');
   }
-  if (parsed.schemaVersion !== '1.0') {
+  if (parsed.schemaVersion !== '1.0' && parsed.schemaVersion !== '1.1') {
     throw new Error(`Unsupported schemaVersion: ${String(parsed.schemaVersion)}`);
   }
-  if (
-    !Array.isArray(parsed.nodes) ||
-    !Array.isArray(parsed.edges) ||
-    !Array.isArray(parsed.regions)
-  ) {
+  if (!Array.isArray(parsed.nodes) || !Array.isArray(parsed.edges) || !Array.isArray(parsed.regions)) {
     throw new Error('Invalid saved document: nodes, edges, and regions must be arrays');
   }
 
@@ -302,6 +267,7 @@ export function loadSavedDocument(rawJson: string | unknown): StateMachineDocume
 
     const parentId = typeof r.parentId === 'string' ? r.parentId : null;
     return {
+      ...regionFields(r),
       id: r.id,
       label: typeof r.label === 'string' ? r.label : undefined,
       parentId,
@@ -313,9 +279,7 @@ export function loadSavedDocument(rawJson: string | unknown): StateMachineDocume
       collapsedPosition: r.collapsedPosition
         ? parsePoint(r.collapsedPosition, `region ${r.id}.collapsedPosition`)
         : undefined,
-      collapsedRadius: isFiniteNumber(r.collapsedRadius)
-        ? r.collapsedRadius
-        : DEFAULT_COLLAPSED_RADIUS,
+      ...(isFiniteNumber(r.collapsedRadius) ? { collapsedRadius: r.collapsedRadius } : {}),
     };
   });
 
@@ -357,6 +321,7 @@ export function loadSavedDocument(rawJson: string | unknown): StateMachineDocume
     }
 
     return {
+      ...nodeFields(n),
       id: n.id,
       label: typeof n.label === 'string' ? n.label : undefined,
       x: n.x,
@@ -364,7 +329,7 @@ export function loadSavedDocument(rawJson: string | unknown): StateMachineDocume
       width: n.width,
       height: n.height,
       regionId,
-      isUserCreated: Boolean(n.isUserCreated),
+      ...(n.isUserCreated === undefined ? {} : { isUserCreated: Boolean(n.isUserCreated) }),
     };
   });
 
@@ -384,28 +349,30 @@ export function loadSavedDocument(rawJson: string | unknown): StateMachineDocume
       throw new Error(`Duplicate edge id: ${e.id}`);
     }
     edgeIds.add(e.id);
-    if (!nodeIds.has(e.source) || !nodeIds.has(e.target)) {
+    if (
+      (!nodeIds.has(e.source) && !regionIds.has(e.source)) ||
+      (!nodeIds.has(e.target) && !regionIds.has(e.target))
+    ) {
       throw new Error(`Edge ${e.id} references unknown source/target node`);
     }
 
     return {
       id: e.id,
+      ...edgeFields(e),
       source: e.source,
       target: e.target,
       label: typeof e.label === 'string' ? e.label : undefined,
-      waypoints: e.waypoints.map((wp, wIdx) =>
-        parsePoint(wp, `edge ${e.id}.waypoints[${wIdx}]`),
-      ),
-      isUserCreated: Boolean(e.isUserCreated),
+      waypoints: e.waypoints.map((wp, wIdx) => parsePoint(wp, `edge ${e.id}.waypoints[${wIdx}]`)),
+      ...(e.isUserCreated === undefined ? {} : { isUserCreated: Boolean(e.isUserCreated) }),
     };
   });
 
   return {
-    schemaVersion: '1.0',
+    schemaVersion: parsed.schemaVersion,
     layoutApplied: true,
     nodes,
     edges,
     regions,
-    metadata: isRecord(parsed.metadata) ? { ...parsed.metadata } : undefined,
+    metadata: isRecord(parsed.metadata) ? structuredClone(parsed.metadata) : undefined,
   };
 }
