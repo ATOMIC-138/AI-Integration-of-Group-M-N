@@ -253,11 +253,14 @@ function TransitionForm({ doc, edge, onChange }: InspectorProps & { doc: StateMa
 function RegionForm({
   doc,
   region,
+  direction,
   onChange,
   onToggleCollapse,
 }: InspectorProps & { doc: StateMachineDocument; region: RegionNode }) {
   const set = (patch: Parameters<typeof updateRegion>[2]) => onChange(updateRegion(doc, region.id, patch));
   const orthogonal = region.role === 'orthogonal-region';
+  // A state that already has parallel regions stays a composite state.
+  const split = doc.regions.some((item) => item.parentId === region.id && item.role === 'orthogonal-region');
   return (
     <>
       <h2>區域屬性</h2>
@@ -267,9 +270,9 @@ function RegionForm({
           value={region.role ?? ''}
           onChange={(event) => set({ role: (event.target.value || undefined) as RegionRole | undefined })}
         >
-          <option value="">一般區域</option>
+          {(!split || !region.role) && <option value="">一般區域</option>}
           <option value="composite">複合狀態</option>
-          {region.parentId !== null && <option value="orthogonal-region">正交區域</option>}
+          {region.parentId !== null && !split && <option value="orthogonal-region">正交區域</option>}
         </select>
       </label>
       <TextField label="名稱" value={region.label} onChange={(label) => set({ label })} />
@@ -281,7 +284,7 @@ function RegionForm({
               {region.collapsed ? '展開' : '收合'}
             </button>
             {!region.collapsed && (
-              <button type="button" onClick={() => onChange(addOrthogonalRegion(doc, region.id).doc)}>
+              <button type="button" onClick={() => onChange(addOrthogonalRegion(doc, region.id, direction).doc)}>
                 新增正交區域
               </button>
             )}

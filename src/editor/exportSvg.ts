@@ -3,12 +3,12 @@ import { createElement as h } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { VisibleGraph } from '../types/graph';
 import { contentBoxes, drawEdges, type Box } from './geometry';
-import { ArrowMarkers, compositeNameBox, regionNameBox, UML_THEME, UmlDiagram } from './UmlShapes';
-import { computeNodeLabelBox } from './umlGeometry';
+import { ArrowMarkers, compositeNameBox, UML_THEME, UmlDiagram } from './UmlShapes';
+import { computeNodeLabelBox, computeRegionLabelBox } from './umlGeometry';
 
 const PADDING = 24;
 // Characters XML 1.0 cannot carry at all, even escaped (imported names may hold them).
-const NOT_XML = /[^\t\n\r\x20-퟿-�\u{10000}-\u{10FFFF}]/gu;
+const NOT_XML = /[^\t\n\r\x20-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/gu;
 
 /** Everything that gets drawn, including names that stick out of their shapes. */
 export function diagramBounds(graph: VisibleGraph): Box {
@@ -20,7 +20,7 @@ export function diagramBounds(graph: VisibleGraph): Box {
   for (const region of graph.regions) {
     const name =
       region.role === 'orthogonal-region'
-        ? regionNameBox(region)
+        ? computeRegionLabelBox(region)
         : region.role === 'composite'
           ? compositeNameBox(region, graph.nodes)
           : null;

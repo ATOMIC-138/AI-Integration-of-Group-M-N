@@ -16,6 +16,7 @@ import {
   updateRegion,
 } from '../../src/editor/editorActions';
 import { boxCenter } from '../../src/editor/geometry';
+import { computeLabelSize } from '../../src/editor/umlGeometry';
 import type { StateMachineDocument } from '../../src/types/graph';
 import { sampleDoc } from './sampleDoc';
 
@@ -183,6 +184,48 @@ describe('composite states and parallel regions', () => {
   it('refuses to split a parallel region itself', () => {
     const { doc, id } = addOrthogonalRegion(sampleDoc(), 'work');
     expect(() => addOrthogonalRegion(doc, id)).toThrow();
+  });
+
+  it('puts the next region beside the others when they stand side by side', () => {
+    const parts = (doc: StateMachineDocument) => doc.regions.filter((region) => region.role === 'orthogonal-region');
+    const first = addOrthogonalRegion(sampleDoc(), 'work', 'TB');
+    expect(parts(first.doc)[1].x).toBe(parts(first.doc)[0].x + parts(first.doc)[0].width);
+    // From then on the arrangement already there wins over the direction.
+    const { doc, id } = addOrthogonalRegion(first.doc, 'work', 'LR');
+    const [a, b, c] = parts(doc);
+    expect(c.id).toBe(id);
+    expect([b.y, c.y]).toEqual([a.y, a.y]);
+    expect(c.x).toBe(b.x + b.width);
+    for (const part of [b, c]) {
+      expect(part.separatorSegments).toHaveLength(2);
+      expect(part.separatorSegments!.every(([from, to]) => from.x === part.x && to.x === part.x)).toBe(true);
+    }
+    const composite = doc.regions.find((region) => region.id === 'work')!;
+    expect(composite.x + composite.width).toBeGreaterThanOrEqual(c.x + c.width);
+  });
+
+  it('keeps the name written on a new vertical separator off the neighbouring state', () => {
+    const { doc, id } = addOrthogonalRegion(sampleDoc(), 'work', 'TB');
+    const added = doc.regions.find((region) => region.id === id)!;
+    const nameHalf = computeLabelSize(added.label!, 11).width / 2;
+    expect(node(doc, 'save').x + node(doc, 'save').width).toBeLessThanOrEqual(added.x - nameHalf);
+  });
+
+  it('turns a region without a role into a composite when it gets parallel regions', () => {
+    const { doc } = addOrthogonalRegion(sampleDoc(), 'work');
+    expect(doc.regions.find((region) => region.id === 'work')!.role).toBe('composite');
+  });
+
+  it('gives the header room back when it is emptied, but not past the content', () => {
+    const before = sampleDoc().regions[0];
+    const filled = updateRegion(sampleDoc(), 'work', { role: 'composite', behaviors: { entry: ['a', 'b'] } });
+    const cleared = updateRegion(filled, 'work', { behaviors: undefined }).regions[0];
+    expect(cleared).toMatchObject({ y: before.y, height: before.height });
+    // A state moved up into the header in the meantime stays inside.
+    const raised = dragNode(filled, 'load', 240, filled.regions[0].y + 30);
+    const after = updateRegion(raised, 'work', { behaviors: undefined }).regions[0];
+    expect(after.y).toBeLessThan(before.y);
+    expect(after.y).toBeLessThanOrEqual(node(raised, 'load').y - 20);
   });
 
   it('grows a composite upwards when its header needs room', () => {

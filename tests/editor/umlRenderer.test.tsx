@@ -1,6 +1,7 @@
 /** The UML layers, SVG export and inspector, checked as static markup (no DOM). */
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
+import type { CanvasHandlers } from '../../src/editor/DiagramCanvas';
 import { projectWithUml } from '../../src/editor/editorActions';
 import { diagramBounds, exportSvg } from '../../src/editor/exportSvg';
 import { drawEdges } from '../../src/editor/geometry';
@@ -144,6 +145,23 @@ describe('UML layers', () => {
     }
   });
 
+  it('puts internal transitions under their own rule, in the gap the sizes reserve', () => {
+    // 'busy' (y 60) has a title and two behavior lines, so its rules are at y 88 and 122.
+    expect(html).toContain('<tspan x="48" y="115">exit / stop</tspan>');
+    expect(html).toContain('<tspan x="48" y="136">tick [on] / count</tspan>');
+  });
+
+  it('names trigger, guard and effect in the hover text of a transition', () => {
+    const graph = projectWithUml(umlDoc());
+    const interaction = { handlers: {} as CanvasHandlers, viewportScale: 1 };
+    const editor = renderToStaticMarkup(
+      <svg>
+        <UmlDiagram graph={graph} edges={drawEdges(graph)} interaction={interaction} />
+      </svg>,
+    );
+    expect(editor).toContain('<title>busy → done：go [ready] / log</title>');
+  });
+
   it('draws a composite solid, its parallel regions as a dashed named separator', () => {
     expect(html).toContain('>Operating</tspan>');
     expect(html).toContain('>Billing</tspan>');
@@ -233,6 +251,24 @@ describe('Inspector', () => {
   it('shows trigger, guard and effect of a transition', () => {
     const html = inspect('edge', 'go');
     for (const value of ['go', 'ready', 'log']) expect(html).toContain(`value="${value}"`);
+  });
+
+  it('keeps a state with parallel regions a composite state', () => {
+    const doc = umlDoc();
+    doc.regions.push({ id: 'outer', parentId: null, x: -20, y: -20, width: 340, height: 340, collapsed: false });
+    doc.regions[0].parentId = 'outer';
+    const html = renderToStaticMarkup(
+      <Inspector
+        doc={doc}
+        selection={{ type: 'region', id: 'op' }}
+        direction="LR"
+        onChange={() => {}}
+        onToggleCollapse={() => {}}
+      />,
+    );
+    expect(html).toContain('>複合狀態</option>');
+    expect(html).not.toContain('>一般區域</option>');
+    expect(html).not.toContain('>正交區域</option>');
   });
 
   it('can add a parallel region to a composite, but not to a parallel region', () => {

@@ -9,17 +9,17 @@
  * is complete on its own; src/index.css only adds editor states on top. Without
  * `interaction` the output is the exported picture: no handlers or hit areas.
  */
-import type { VisibleGraph, VisibleNode, VisibleRegion } from '../types/graph';
+import type { VisibleEdge, VisibleGraph, VisibleNode, VisibleRegion } from '../types/graph';
 import type { CanvasHandlers } from './DiagramCanvas';
 import { boxCenter, polylinePath, type Box, type DrawnEdge } from './geometry';
 import {
   barBounds,
-  computeLabelSize,
   computeNodeLabelBox,
   computeRegionLabelBox,
   cornerRadius,
   formatBehaviorLines,
   formatInternalTransitionLines,
+  formatTransitionLabel,
   formatVertexTitle,
   resolveShapeKind,
   wrapTextLines,
@@ -206,6 +206,12 @@ function Separators({ graph }: UmlDiagramProps) {
 
 // --- 3. edges ---------------------------------------------------------------
 
+/** Hover text: which states the transition joins, and the label it is drawn with. */
+function edgeTitle(edge: VisibleEdge): string {
+  const label = formatTransitionLabel(edge);
+  return `${edge.originalSource} → ${edge.originalTarget}${label ? `：${label}` : ''}`;
+}
+
 function Edges({ edges, interaction }: UmlDiagramProps) {
   return edges.map(({ edge, points }) => {
     const selected = interaction?.selectedEdgeId === edge.id;
@@ -218,9 +224,7 @@ function Edges({ edges, interaction }: UmlDiagramProps) {
         onPointerDown={interaction && ((event) => interaction.handlers.onEdgePointerDown(event, edge))}
         onDoubleClick={interaction && ((event) => interaction.handlers.onEdgeDoubleClick(event, edge))}
       >
-        {interaction && (
-          <title>{`${edge.originalSource} → ${edge.originalTarget}${edge.label ? `：${edge.label}` : ''}`}</title>
-        )}
+        {interaction && <title>{edgeTitle(edge)}</title>}
         <path
           className="edge-line"
           d={path}
@@ -376,13 +380,19 @@ function Divider({ box, y }: { box: Box; y: number }) {
 
 /** Behaviors above internal transitions, each list under its own rule. */
 function Compartments({ box, top, behaviors, internal }: { box: Box; top: number; behaviors: string[]; internal: string[] }) {
-  const lines = [...behaviors, ...internal];
-  if (lines.length === 0) return null;
+  if (behaviors.length + internal.length === 0) return null;
+  const split = behaviors.length > 0 && internal.length > 0;
+  // The second rule gets the 8px that node and header sizes reserve for it.
+  const internalTop = split ? top + behaviors.length * 13 + 8 : top;
+  const list = (lines: string[], y: number) => (
+    <Lines x={box.x + 8} y={y + 14} lines={lines} size={9.5} lineHeight={13} anchor="start" />
+  );
   return (
     <>
       <Divider box={box} y={top} />
-      {behaviors.length > 0 && internal.length > 0 && <Divider box={box} y={top + behaviors.length * 13 + 4} />}
-      <Lines x={box.x + 8} y={top + 14} lines={lines} size={9.5} lineHeight={13} anchor="start" />
+      {behaviors.length > 0 && list(behaviors, top)}
+      {split && <Divider box={box} y={internalTop} />}
+      {internal.length > 0 && list(internal, internalTop)}
     </>
   );
 }
@@ -478,25 +488,12 @@ function NodeLabels({ graph }: UmlDiagramProps) {
 
 // --- 6. region names --------------------------------------------------------
 
-/** Where an orthogonal region is named: in the gap of its separator if it has one. */
-export function regionNameBox(region: VisibleRegion): Box | null {
-  const fallback = computeRegionLabelBox(region);
-  const [first, second] = region.separatorSegments ?? [];
-  if (!fallback || !first || !second) return fallback;
-  const { width, height } = computeLabelSize(region.label!, 11);
-  return {
-    x: (first[1].x + second[0].x) / 2 - width / 2,
-    y: (first[1].y + second[0].y) / 2 - height / 2,
-    width,
-    height,
-  };
-}
-
 function RegionNames({ graph }: UmlDiagramProps) {
   return graph.regions.map((region) => {
     if (region.anonymous || region.role === 'composite') return null;
     if (region.role === 'orthogonal-region') {
-      const box = regionNameBox(region);
+      // In the gap of the separator, if the region has one.
+      const box = computeRegionLabelBox(region);
       return box ? (
         <g key={region.id} data-region-label-id={region.id}>
           <Plate box={box} text={region.label!} size={11} weight={600} />

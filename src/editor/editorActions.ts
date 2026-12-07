@@ -16,6 +16,7 @@ import { computeCompositeHeaderHeight, computeLabelSize, computeUmlNodeSize } fr
 const NEW_NODE_SIZE = { width: 120, height: 50 };
 const NEW_COMPOSITE_SIZE = { width: 260, height: 170 };
 const NEW_ORTHOGONAL_HEIGHT = 100;
+const NEW_ORTHOGONAL_WIDTH = 160;
 const ORTHOGONAL_PADDING = 12;
 const REGION_MARGIN = 24;
 /** How close to a border a click must be to put an entry/exit point on it. */
@@ -149,13 +150,19 @@ export function snapPorts(doc: StateMachineDocument, previous: StateMachineDocum
 
 type Segment = [Point, Point];
 
+const spread = (values: number[]) => Math.max(...values) - Math.min(...values);
+
+/** Parallel regions one above another (as left-to-right layout puts them), not side by side. */
+function isStacked(parts: RegionNode[]): boolean {
+  return spread(parts.map((part) => part.y)) >= spread(parts.map((part) => part.x));
+}
+
 /**
  * Dashed lines between the parallel regions of one composite: along the near edge
  * of every region but the first, broken in the middle where the region is named.
  */
 function separatorsFor(composite: RegionNode, parts: RegionNode[]): Map<string, Segment[]> {
-  const spread = (values: number[]) => Math.max(...values) - Math.min(...values);
-  const stacked = spread(parts.map((part) => part.y)) >= spread(parts.map((part) => part.x));
+  const stacked = isStacked(parts);
   const ordered = [...parts].sort((a, b) => (stacked ? a.y - b.y : a.x - b.x));
   return new Map(
     ordered.slice(1).map((part) => {
@@ -303,10 +310,15 @@ export function createComposite(doc: StateMachineDocument, center: Point): Creat
 }
 
 /**
- * A new parallel region below a composite's content. The first call turns the
- * content that is already there into the first of two regions.
+ * A new parallel region: below the others, or beside them when they already stand
+ * side by side. The first call turns the content that is already there into the
+ * first of two regions, split the way Auto Layout would in `direction`.
  */
-export function addOrthogonalRegion(doc: StateMachineDocument, compositeId: string): Created {
+export function addOrthogonalRegion(
+  doc: StateMachineDocument,
+  compositeId: string,
+  direction: LayoutDirection = 'LR',
+): Created {
   const composite = doc.regions.find((region) => region.id === compositeId);
   if (!composite || composite.role === 'orthogonal-region' || composite.collapsed) {
     throw new Error('只有展開中的複合狀態可以加入正交區域。');
@@ -317,21 +329,20 @@ export function addOrthogonalRegion(doc: StateMachineDocument, compositeId: stri
     while (taken.includes(`user-region-${n}`) || used.includes(`user-region-${n}`)) n++;
     return { id: `user-region-${n}`, label: `Region ${n}` };
   };
-  const part = (name: { id: string; label: string }, y: number, height: number): RegionNode => ({
+  const part = (name: { id: string; label: string }, box: Box): RegionNode => ({
     ...name,
     parentId: compositeId,
-    x: composite.x + ORTHOGONAL_PADDING,
-    y,
-    width: composite.width - ORTHOGONAL_PADDING * 2,
-    height,
+    ...box,
     collapsed: false,
     role: 'orthogonal-region',
   });
+  const full = { x: composite.x + ORTHOGONAL_PADDING, width: composite.width - ORTHOGONAL_PADDING * 2 };
 
   const existing = doc.regions.filter(
     (region) => region.parentId === compositeId && region.role === 'orthogonal-region',
   );
-  const added: RegionNode[] = [];
+  const beside = existing.length > 1 ? !isStacked(existing) : direction === 'TB';
+  let parts = existing;
   let nodes = doc.nodes;
   let regions = doc.regions;
   if (existing.length === 0) {
@@ -339,22 +350,48 @@ export function addOrthogonalRegion(doc: StateMachineDocument, compositeId: stri
     const children = regions.filter((region) => region.parentId === compositeId);
     const header = composite.y + Math.max(computeCompositeHeaderHeight(composite) + 6, 20);
     const top = Math.min(header, ...[...inside, ...children].map((item) => item.y - 4));
-    const first = part(
-      nextRegion([]),
-      top,
-      Math.max(NEW_ORTHOGONAL_HEIGHT, composite.y + composite.height - ORTHOGONAL_PADDING - top),
-    );
+    const first = part(nextRegion([]), {
+      ...full,
+      y: top,
+      height: Math.max(NEW_ORTHOGONAL_HEIGHT, composite.y + composite.height - ORTHOGONAL_PADDING - top),
+    });
     const moved = new Set(inside.map((node) => node.id));
     nodes = nodes.map((node) => (moved.has(node.id) ? { ...node, regionId: first.id } : node));
-    regions = regions.map((region) => (region.parentId === compositeId ? { ...region, parentId: first.id } : region));
-    added.push(first);
+    regions = [
+      ...regions.map((region) => (region.parentId === compositeId ? { ...region, parentId: first.id } : region)),
+      first,
+    ];
+    parts = [first];
   }
-  const bottom = Math.max(...[...existing, ...added].map((region) => region.y + region.height));
-  const last = part(nextRegion(added.map((region) => region.id)), bottom, NEW_ORTHOGONAL_HEIGHT);
-  added.push(last);
 
+  const name = nextRegion(parts.map((region) => region.id));
+  const bottom = Math.max(...parts.map((region) => region.y + region.height));
+  let last: RegionNode;
+  if (beside) {
+    // The new name is written on the separator, so the neighbour's content has to stay clear of it.
+    const neighbour = parts.reduce((a, b) => (b.x + b.width > a.x + a.width ? b : a));
+    const clear = computeLabelSize(name.label, 11).width / 2 + 4;
+    const content = [
+      ...nodes.filter((node) => node.regionId === neighbour.id && !isConnectionPoint(node)),
+      ...regions.filter((region) => region.parentId === neighbour.id),
+    ];
+    const width = Math.max(neighbour.width, ...content.map((item) => item.x + item.width + clear - neighbour.x));
+    const top = Math.min(...parts.map((region) => region.y));
+    regions = regions.map((region) => (region.id === neighbour.id ? { ...region, width } : region));
+    last = part(name, { x: neighbour.x + width, y: top, width: NEW_ORTHOGONAL_WIDTH, height: bottom - top });
+  } else {
+    last = part(name, { ...full, y: bottom, height: NEW_ORTHOGONAL_HEIGHT });
+  }
+
+  const width = Math.max(composite.width, last.x + last.width + ORTHOGONAL_PADDING - composite.x);
   const height = Math.max(composite.height, last.y + last.height + ORTHOGONAL_PADDING - composite.y);
-  regions = [...regions.map((region) => (region.id === compositeId ? { ...region, height } : region)), ...added];
+  // A state with parallel regions is a composite state, whatever the region was before.
+  regions = [
+    ...regions.map((region) =>
+      region.id === compositeId ? { ...region, role: 'composite' as const, width, height } : region,
+    ),
+    last,
+  ];
   return { id: last.id, doc: settle({ ...doc, nodes, regions: growAncestors(regions, compositeId) }, doc) };
 }
 
@@ -480,13 +517,26 @@ export type RegionPatch = Partial<
   Pick<RegionNode, 'label' | 'anonymous' | 'role' | 'behaviors' | 'internalTransitions'>
 >;
 
-/** Edit a region. A composite whose header gets taller grows upwards, clear of its content. */
+/**
+ * Edit a region. A composite whose header gets taller grows upwards, clear of its
+ * content, and gives that room back when the header gets shorter again.
+ */
 export function updateRegion(doc: StateMachineDocument, regionId: string, patch: RegionPatch): StateMachineDocument {
   const region = doc.regions.find((item) => item.id === regionId);
   if (!region) return doc;
   const next = patched<RegionNode>(region, patch);
   if (next.role !== 'orthogonal-region') delete next.separatorSegments;
-  const extra = Math.max(0, computeCompositeHeaderHeight(next) - computeCompositeHeaderHeight(region));
+  let extra = computeCompositeHeaderHeight(next) - computeCompositeHeaderHeight(region);
+  if (extra < 0) {
+    // Never down past the content, which may have been moved up since the header grew.
+    const content = [
+      ...doc.nodes.filter((node) => node.regionId === regionId && !isConnectionPoint(node)),
+      ...doc.regions.filter((item) => item.parentId === regionId),
+    ];
+    const needed = Math.max(computeCompositeHeaderHeight(next) + 6, 20);
+    const room = Math.min(...content.map((item) => item.y - needed)) - region.y;
+    extra = -Math.max(0, Math.min(-extra, room));
+  }
   next.y -= extra;
   next.height += extra;
   let regions = doc.regions.map((item) => (item.id === regionId ? next : item));
